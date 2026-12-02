@@ -361,7 +361,9 @@ export class ProductionOrdersService {
 
     // The developer needs to arrange site access, so a booked date is only
     // useful to them if we say so. Only announce genuine transitions.
-    const owner = ownerUserId(before.property)!;
+    const owner = ownerUserId(before.property);
+    // e-resi runs this listing itself: no one to bill or notify.
+    if (!owner) return { before, after };
 
     // Booking a crew is the point the work is committed, so that is when it
     // gets billed. Guarded on invoiceId so re-scheduling never bills twice,

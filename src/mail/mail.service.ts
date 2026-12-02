@@ -3,7 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
 import { resolveAppUrl } from '../common/app-url.js';
 import {
-  renderDocument, renderDocumentText, renderNotice, type DocumentParams,
+  renderDocument, renderDocumentText, renderListingUpdate, renderListingUpdateText, renderNotice,
+  type DocumentParams, type ListingUpdateParams,
 } from './templates/document.js';
 
 export interface MailAttachment {
@@ -17,6 +18,7 @@ interface SendArgs {
   html: string;
   text?: string;
   attachments?: MailAttachment[];
+  headers?: Record<string, string>;
 }
 
 @Injectable()
@@ -66,7 +68,7 @@ export class MailService {
    * as the fallback so local development and any non-blocked host still work
    * unchanged.
    */
-  private async dispatch({ to, subject, html, text, attachments }: SendArgs): Promise<void> {
+  private async dispatch({ to, subject, html, text, attachments, headers }: SendArgs): Promise<void> {
     if (this.resendKey) {
       const res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
@@ -80,6 +82,7 @@ export class MailService {
           subject,
           html,
           ...(text && { text }),
+          ...(headers && { headers }),
           ...(attachments?.length && {
             attachments: attachments.map((a) => ({
               filename: a.filename,
@@ -102,6 +105,7 @@ export class MailService {
     await this.transporter.sendMail({
       from: this.from, to, subject, html,
       ...(text && { text }),
+      ...(headers && { headers }),
       ...(attachments?.length && { attachments }),
     });
   }
@@ -264,6 +268,23 @@ export class MailService {
         subject,
         html: renderNotice({ heading, body, cta }),
         text: `${heading}\n\n${body}${cta ? `\n\n${cta.label}: ${cta.url}` : ''}`,
+      });
+      return true;
+    } catch (err) {
+      this.logger.error(`Failed to send "${subject}" to ${to}: ${(err as Error).message}`);
+      return false;
+    }
+  }
+
+  /** Update to the owner of a listing the team runs for them. Never throws. */
+  async sendListingUpdate(to: string, subject: string, p: ListingUpdateParams): Promise<boolean> {
+    try {
+      await this.dispatch({
+        to,
+        subject,
+        html: renderListingUpdate(p),
+        text: renderListingUpdateText(p),
+        headers: { 'List-Unsubscribe': `<${p.unsubscribeUrl}>` },
       });
       return true;
     } catch (err) {

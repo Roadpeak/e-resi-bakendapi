@@ -256,6 +256,45 @@ export class ListingPlanService implements OnModuleInit {
     return PropertyStatus.PENDING_PAYMENT;
   }
 
+  /**
+   * A listing e-resi ran for free now belongs to a developer: it is billed
+   * like any other of theirs from here. It was already live, so it stays up
+   * while the first fee is paid, with the same grace a renewal gets.
+   */
+  async onHandedOver(propertyId: string): Promise<{
+    state: 'NOT_LIVE' | 'FREE' | 'PAID' | 'DUE'; plan: ListingPlan; amount: number; currency: string; graceDays: number;
+  } | null> {
+    const p = await this.prisma.property.findUnique({ where: { id: propertyId }, select: SELECT }) as PropertyRow | null;
+    const owner = p && this.ownerOf(p);
+    if (!p || !owner) return null;
+    const plan = await this.planFor(p, owner);
+    const amount = await this.price(owner.type, plan, owner.agentKind);
+    const out = { plan, amount, currency: await this.pricing.platformCurrency(), graceDays: GRACE_DAYS };
+    // Not live yet: approval asks for the fee, as for any new listing.
+    if (!LIVE.includes(p.status)) return { state: 'NOT_LIVE', ...out };
+
+    const now = new Date();
+    const freeTill = await this.freeUntil(owner);
+    if (!(await this.feeEnabled(owner.type)) || amount <= 0 || freeTill) {
+      await this.prisma.property.update({
+        where: { id: p.id },
+        data: { listingPlan: plan, listingPaidThrough: plan === 'MONTHLY' ? (freeTill ?? now) : null },
+      });
+      return { state: 'FREE', ...out };
+    }
+    // Set before invoicing: a fee that can't be raised or paid still lapses
+    // into the normal grace-then-pause path instead of staying up for free.
+    await this.prisma.property.update({
+      where: { id: p.id },
+      data: {
+        listingPlan: plan, listingPaidThrough: plan === 'MONTHLY' ? now : null,
+        listingGraceEndsAt: new Date(now.getTime() + GRACE_DAYS * DAY),
+      },
+    });
+    const inv = await this.invoice(p, owner, plan);
+    return { state: inv && (await this.tryCharge(inv)) ? 'PAID' : 'DUE', ...out };
+  }
+
   /** Paid (or waived) listing invoice: put the listing live, move its cycle on. */
   async settle(inv: Invoice) {
     if (!inv.propertyId) return;

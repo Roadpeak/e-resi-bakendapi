@@ -5,6 +5,7 @@ import { ThrottlerModule } from '@nestjs/throttler';
 import { AdminModule } from './admin/admin.module.js';
 import { InvitesModule } from './invites/invites.module.js';
 import { ReelsModule } from './reels/reels.module.js';
+import { ManagedListingsModule } from './managed-listings/managed-listings.module.js';
 import { ServiceRequestsModule } from './service-requests/service-requests.module.js';
 import { SiteModule } from './site/site.module.js';
 import { TrafficModule } from './traffic/traffic.module.js';
@@ -45,6 +46,7 @@ import { AppService } from './app.service.js';
     InvitesModule,
     ReelsModule,
     ServiceRequestsModule,
+    ManagedListingsModule,
     SiteModule,
     ConfigModule.forRoot({ isGlobal: true }),
     // Drives recurring listing-fee collection.

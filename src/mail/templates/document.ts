@@ -312,3 +312,72 @@ export function renderNotice(p: {
   </tr>
 </table>`);
 }
+
+export interface ListingUpdateParams {
+  heading: string;
+  /** Opening line, e.g. "Hi Asha,". */
+  greeting: string;
+  paragraphs: string[];
+  imageUrl?: string | null;
+  /** Big-number row: views, enquiries, viewings. Up to four. */
+  stats?: { label: string; value: string }[];
+  cta: { label: string; url: string };
+  secondaryCta?: { label: string; url: string };
+  footnote: string;
+  unsubscribeUrl: string;
+}
+
+/** Email to the owner of a listing the e-resi team runs for them. */
+export function renderListingUpdate(p: ListingUpdateParams): string {
+  const font = 'font-family:Helvetica,Arial,sans-serif;';
+  const image = p.imageUrl
+    ? `<tr><td style="padding:24px 40px 0;"><img src="${escapeHtml(p.imageUrl)}" width="520" alt="" style="display:block;width:100%;max-width:520px;height:auto;border-radius:12px;border:0;"></td></tr>`
+    : '';
+  const stats = p.stats?.length
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:24px;background:${SURFACE};border-radius:12px;"><tr>
+         ${p.stats.map((s) => `<td align="center" style="padding:16px 6px;${font}">
+           <div style="font-size:24px;color:${INK};">${escapeHtml(s.value)}</div>
+           <div style="font-size:12px;color:${MUTED};padding-top:4px;">${escapeHtml(s.label)}</div>
+         </td>`).join('')}
+       </tr></table>`
+    : '';
+  const secondary = p.secondaryCta
+    ? `<div style="padding-top:16px;${font}font-size:14px;"><a href="${escapeHtml(p.secondaryCta.url)}" style="color:${BLUE};text-decoration:none;">${escapeHtml(p.secondaryCta.label)}</a></div>`
+    : '';
+  return wrapDocument(p.heading, `
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${SURFACE};margin:0;padding:0;">
+  <tr>
+    <td align="center" style="padding:32px 16px;">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:16px;">
+        <tr><td style="padding:36px 40px 0;">${logo()}</td></tr>
+        ${image}
+        <tr><td style="padding:28px 40px 36px;">
+          <div style="${font}font-size:24px;line-height:1.3;color:${INK};">${escapeHtml(p.heading)}</div>
+          ${[p.greeting, ...p.paragraphs].map((t) => `<div style="${font}font-size:15px;line-height:1.6;color:${MUTED};padding-top:14px;">${escapeHtml(t)}</div>`).join('')}
+          ${stats}
+          <div style="padding-top:28px;">
+            <a href="${escapeHtml(p.cta.url)}" style="display:inline-block;background:${BLUE};color:#ffffff;${font}font-size:15px;font-weight:500;text-decoration:none;padding:12px 28px;border-radius:24px;">${escapeHtml(p.cta.label)}</a>
+          </div>
+          ${secondary}
+          <div style="${font}font-size:12px;line-height:1.6;color:${MUTED};border-top:1px solid #f1f3f4;margin-top:28px;padding-top:16px;">
+            ${escapeHtml(p.footnote)} <a href="${escapeHtml(p.unsubscribeUrl)}" style="color:${MUTED};text-decoration:underline;">Stop these emails</a>
+          </div>
+        </td></tr>
+      </table>
+      <div style="${font}font-size:12px;color:${MUTED};padding-top:20px;max-width:600px;">
+        e-resi · Immersive real estate · Nairobi, Kenya
+      </div>
+    </td>
+  </tr>
+</table>`);
+}
+
+export function renderListingUpdateText(p: ListingUpdateParams): string {
+  return [
+    p.heading, p.greeting, ...p.paragraphs,
+    ...(p.stats?.length ? [p.stats.map((s) => `${s.label}: ${s.value}`).join('\n')] : []),
+    `${p.cta.label}: ${p.cta.url}`,
+    ...(p.secondaryCta ? [`${p.secondaryCta.label}: ${p.secondaryCta.url}`] : []),
+    `${p.footnote} Stop these emails: ${p.unsubscribeUrl}`,
+  ].join('\n\n');
+}

@@ -1,3 +1,5 @@
+import { managedDeskUserId } from '../managed-listings/managed-contact.js';
+import { ManagedMailService } from '../managed-listings/managed-mail.service.js';
 import { ownerUserId } from '../properties/property-owner.js';
 import {
   BadRequestException, ForbiddenException, Injectable, NotFoundException,
@@ -13,6 +15,7 @@ export class ChatService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly deals: DealsService,
+    private readonly managedMail: ManagedMailService,
   ) {}
 
   /**
@@ -91,7 +94,7 @@ export class ChatService {
         agentId = agent.id;
         subject = `${property.name} — ${agent.displayName}`;
       } else {
-        counterpartyId = ownerUserId(property)!;
+        counterpartyId = await this.ownerOrDesk(ownerUserId(property), { propertyId: property.id });
         subject = property.name;
       }
     } else if (opts.agentId) {
@@ -119,7 +122,7 @@ export class ChatService {
         include: { developer: true, listedByAgent: true },
       });
       if (!property) throw new NotFoundException('Property not found');
-      counterpartyId = ownerUserId(property)!;
+      counterpartyId = await this.ownerOrDesk(ownerUserId(property), { propertyId: property.id });
       propertyId = property.id;
       subject = property.name;
     } else if (opts.rentListingSlug) {
@@ -144,7 +147,7 @@ export class ChatService {
       } else if (listing.managerKind === 'OWNER' && listing.owner) {
         counterpartyId = listing.owner.id;
       } else {
-        counterpartyId = ownerUserId(listing)!;
+        counterpartyId = await this.ownerOrDesk(ownerUserId(listing), { rentListingId: listing.id });
       }
       if (counterpartyId === userId) {
         throw new BadRequestException('You cannot start a conversation with yourself');
@@ -181,7 +184,15 @@ export class ChatService {
         subject,
       },
     });
+    if (!agentId) void this.managedMail.lead({ propertyId, rentListingId }, 'CHAT', `${user.firstName} ${user.lastName}`.trim() || 'Someone');
     return this.getConversation(userId, conversation.id);
+  }
+
+  /** The listing's owner, or the e-resi team for one it runs itself. */
+  private async ownerOrDesk(owner: string | null, target: { propertyId?: string; rentListingId?: string }): Promise<string> {
+    const id = owner ?? (await managedDeskUserId(this.prisma, target));
+    if (!id) throw new BadRequestException('Chat is not available for this listing');
+    return id;
   }
 
   /**

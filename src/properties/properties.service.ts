@@ -9,6 +9,9 @@ import {
 } from '@nestjs/common';
 import { PropertyStatus, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import {
+  MANAGED_BY_ERESI, PUBLIC_MANAGED_SELECT, managedAsDeveloper, managedCreate,
+} from '../managed-listings/managed-contact.js';
 import { clearDeleteBlockers } from './delete-blockers.js';
 import {
   isReservedDomain, normaliseDomain, normaliseSubdomain, subdomainOf, subdomainProblem,
@@ -119,6 +122,8 @@ export class PropertiesService {
    */
   async create(userId: string, dto: CreatePropertyDto, role?: UserRole | string) {
     const owner = await this.resolveListingOwner(userId, role);
+    // An admin lists for someone else: e-resi runs it until it is handed over.
+    const managed = owner.kind === 'ERESI' ? managedCreate(dto.managedContact, userId) : null;
     if (owner.kind === 'AGENT') {
       if (!dto.developerName?.trim()) throw new BadRequestException("Enter the developer's name");
       if (dto.marketingAuthorityConfirmed !== true) {
@@ -141,7 +146,9 @@ export class PropertiesService {
         tagline: dto.tagline,
         description: dto.description,
         category: dto.category,
-        ...(owner.kind === 'DEVELOPER'
+        ...(managed
+          ? { developerName: managed.ownerName, managed: { create: managed } }
+          : owner.kind === 'DEVELOPER'
           ? { developerId: owner.id }
           : {
               listedByAgentId: owner.id,
@@ -165,7 +172,10 @@ export class PropertiesService {
         completionDate: dto.completionDate ? new Date(dto.completionDate) : undefined,
         submissionData: dto.submissionData as object | undefined,
       },
+      ...(managed && { include: { managed: { select: { id: true } } } }),
     });
+    // The team's own draft: nobody to bill for services, nothing to review.
+    if (managed) return created;
 
     await this.syncOrders(created.id);
 
@@ -264,6 +274,7 @@ export class PropertiesService {
         orderBy,
         include: {
           developer: { select: { companyName: true, logoUrl: true } },
+          managed: { select: PUBLIC_MANAGED_SELECT },
           // Open rent listings tell a card whether to say Renting as well as (or instead of) Selling.
           _count: {
             select: {
@@ -283,7 +294,11 @@ export class PropertiesService {
     ]);
 
     return {
-      data,
+      data: data.map(({ managed, ...p }) => ({
+        ...p,
+        developer: p.developer ?? (managed && !p.listedByAgentId
+          ? { companyName: managed.ownerName, logoUrl: managed.logoUrl } : null),
+      })),
       meta: {
         total,
         page: query.page ?? 1,
@@ -296,10 +311,11 @@ export class PropertiesService {
   // ─── Get by slug (public) ─────────────────────────────────────────────────
 
   async findBySlug(slug: string) {
-    const property = await this.prisma.property.findUnique({
+    const found = await this.prisma.property.findUnique({
       where: { slug },
       include: {
         developer: true,
+        managed: { select: PUBLIC_MANAGED_SELECT },
         // Public details only: the listing agent's private fields stay private.
         listedByAgent: {
           select: {
@@ -326,13 +342,18 @@ export class PropertiesService {
         _count: { select: { savedBy: true, inquiries: true } },
       },
     });
-    if (!property || property.status === PropertyStatus.ARCHIVED) {
+    if (!found || found.status === PropertyStatus.ARCHIVED) {
       throw new NotFoundException('Property not found');
     }
+    const { managed, ...property } = found;
     // Hand-kept counts stay private; buyers see what is left of each type.
     (property as unknown as { unitTypes: unknown[] }).unitTypes = property.unitTypes.map(
       ({ units, ...t }) => publicType({ ...t, units }),
     );
+    // Run by e-resi: the developer whose details the team entered.
+    if (!property.developer && !property.listedByAgent && managed) {
+      return { ...property, developer: managedAsDeveloper(managed) };
+    }
     // Agent-owned: present the developer the agent named, so every template
     // keeps its "developed by" line; the agent rides along as listedByAgent
     // for the "marketed by" attribution.
@@ -350,7 +371,8 @@ export class PropertiesService {
 
   /** Who is listing: the developer (or their staff) or an agent listing in their own right. */
   private async resolveListingOwner(userId: string, role?: UserRole | string):
-    Promise<{ kind: 'DEVELOPER' | 'AGENT'; id: string; name: string }> {
+    Promise<{ kind: 'DEVELOPER' | 'AGENT' | 'ERESI'; id: string; name: string }> {
+    if (role === UserRole.ADMIN) return { kind: 'ERESI', id: userId, name: 'e-resi' };
     if (role === UserRole.AGENT || role === 'AGENT') {
       const agent = await this.prisma.agentProfile.findUnique({ where: { userId }, select: { id: true, displayName: true } });
       if (!agent) throw new ForbiddenException('Agent profile required');
@@ -367,7 +389,8 @@ export class PropertiesService {
     const owner = await this.resolveListingOwner(userId, role);
 
     const where: Record<string, unknown> = {
-      ...(owner.kind === 'DEVELOPER' ? { developerId: owner.id } : { listedByAgentId: owner.id }),
+      ...(owner.kind === 'ERESI' ? MANAGED_BY_ERESI
+        : owner.kind === 'DEVELOPER' ? { developerId: owner.id } : { listedByAgentId: owner.id }),
       ...(query.status && { status: query.status }),
       ...(query.category && { category: query.category }),
       ...(query.q && {

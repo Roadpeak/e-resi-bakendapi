@@ -12,8 +12,11 @@ import {
   IsUrl,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
 import { PropertyCategory } from '@prisma/client';
+import { Type } from 'class-transformer';
+import { ManagedContactDto } from '../../managed-listings/dto/managed-listings.dto.js';
 
 export class CreatePropertyDto {
   @ApiProperty({ example: 'Westlands Heights' })
@@ -171,6 +174,13 @@ export class CreatePropertyDto {
   @IsString()
   @MaxLength(1000)
   mandateDocUrl?: string;
+
+  /** Admins only: whose development e-resi is listing (required for admins). */
+  @ApiPropertyOptional({ type: ManagedContactDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ManagedContactDto)
+  managedContact?: ManagedContactDto;
 
   @ApiPropertyOptional({
     description: 'Full development-creation wizard payload (details, media uploads, selected production services) kept for admin review',

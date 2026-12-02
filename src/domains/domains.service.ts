@@ -205,7 +205,8 @@ export class DomainsService implements OnApplicationBootstrap {
           ...(active && { domainStatus: 'ACTIVE', domainVerifiedAt: new Date(), domainError: null }),
         },
       });
-      if (active) void this.events.customDomainLive(ownerUserId(p)!, p.name, p.customDomain, p.id, p.slug);
+      const owner = ownerUserId(p);
+      if (active && owner) void this.events.customDomainLive(owner, p.name, p.customDomain, p.id, p.slug);
     } catch (e) {
       // A zone deleted on Cloudflare's side (unactivated zones expire) is
       // reconnected next time rather than polled forever.

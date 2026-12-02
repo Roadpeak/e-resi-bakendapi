@@ -113,10 +113,11 @@ export class ProductionTiersService {
     // free listing-only tier, owes nothing.
     const amount = dto.paidAmount ?? 0;
     const isNewOrder = !before || before.tier !== dto.tier;
-    if (isNewOrder && amount > 0) {
+    const owner = ownerUserId(property);
+    if (owner && isNewOrder && amount > 0) {
       const label = dto.tier.replace(/_/g, ' ').toLowerCase();
       await this.invoices.invoiceProduction({
-        userId: ownerUserId(property)!,
+        userId: owner,
         propertyId: property.id,
         propertyName: property.name,
         lines: [{

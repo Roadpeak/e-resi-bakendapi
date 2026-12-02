@@ -1,6 +1,9 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PropertyCategory, RentListingStatus, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import {
+  MANAGED_BY_ERESI, PUBLIC_MANAGED_SELECT, managedAsDeveloper, managedCreate,
+} from '../managed-listings/managed-contact.js';
 import { slugify, uniqueSlug } from './slug.util.js';
 import { PaginationDto } from '../common/dto/pagination.dto.js';
 import { areasMatch } from '../neighborhoods/neighborhoods.service.js';
@@ -99,17 +102,53 @@ export class RentListingsService {
     return { developerId: developer.id as string | null, agentId: null as string | null };
   }
 
-  async create(userId: string, dto: CreateRentListingDto, userRole: UserRole = UserRole.DEVELOPER) {
-    const { property, developerId, agentId } = dto.propertySlug
-      ? await this.lettableProperty(userId, userRole, dto.propertySlug)
+  private async ownTarget(userId: string, dto: CreateRentListingDto, userRole: UserRole) {
+    return dto.propertySlug
+      ? this.lettableProperty(userId, userRole, dto.propertySlug)
       : { property: null, ...(await this.standaloneOwner(userId, userRole)) };
+  }
+
+  /**
+   * The team lets a home for a landlord, or units in a development e-resi
+   * already runs — whose contact the rental then shares.
+   */
+  private async managedTarget(userId: string, dto: CreateRentListingDto) {
+    const none = { developerId: null as string | null, agentId: null as string | null };
+    if (!dto.propertySlug) return { ...none, property: null, managed: managedCreate(dto.managedContact, userId) };
+    const property = await this.prisma.property.findFirst({
+      where: { slug: dto.propertySlug, ...MANAGED_BY_ERESI }, include: { managed: true },
+    });
+    if (!property?.managed) throw new BadRequestException('That development is not run by e-resi');
+    const c = property.managed;
+    const contact = dto.managedContact ?? {
+      ownerName: c.ownerName, contactName: c.contactName ?? undefined, email: c.email ?? undefined,
+      phone: c.phone ?? undefined, whatsapp: c.whatsapp ?? undefined, website: c.website ?? undefined,
+      logoUrl: c.logoUrl ?? undefined, about: c.about ?? undefined,
+      showContact: c.showContact, emailsEnabled: c.emailsEnabled,
+    };
+    return {
+      ...none, property,
+      managed: {
+        ...managedCreate(contact, userId),
+        // Someone who opted out of the development's emails stays opted out.
+        ...(!dto.managedContact && { unsubscribedAt: c.unsubscribedAt }),
+      },
+    };
+  }
+
+  async create(userId: string, dto: CreateRentListingDto, userRole: UserRole = UserRole.DEVELOPER) {
+    const { property, developerId, agentId, managed } = userRole === UserRole.ADMIN
+      ? await this.managedTarget(userId, dto)
+      : { managed: null, ...(await this.ownTarget(userId, dto, userRole)) };
     if (!property && !dto.city) throw new BadRequestException('A standalone rental needs a city');
 
     const slug = await uniqueSlug(this.prisma, slugify(dto.name));
 
     return this.prisma.rentListing.create({
+      ...(managed && { include: { managed: { select: { id: true } } } }),
       data: {
         slug,
+        ...(managed && { managed: { create: managed } }),
         name: dto.name,
         tagline: dto.tagline,
         description: dto.description,
@@ -189,6 +228,7 @@ export class RentListingsService {
         orderBy: [{ isFeatured: 'desc' }, { createdAt: 'desc' }],
         include: {
           developer: { select: { companyName: true, logoUrl: true, phone: true, whatsapp: true } },
+          managed: { select: PUBLIC_MANAGED_SELECT },
           listedByAgent: { select: { displayName: true, photoUrl: true } },
           // Call / WhatsApp buttons on the browse cards reach whoever runs the letting.
           managingAgent: { select: { id: true, phone: true, whatsapp: true } },
@@ -207,8 +247,9 @@ export class RentListingsService {
     ]);
 
     return {
-      data: data.map(({ property, ...listing }) => ({
+      data: data.map(({ property, managed, ...listing }) => ({
         ...listing,
+        developer: listing.developer ?? (managed && !listing.listedByAgentId ? managedAsDeveloper(managed) : null),
         ...(listing.hideExactLocation && { latitude: null, longitude: null }),
         media: listing.media.length > 0 ? listing.media : (property?.media ?? []),
       })),
@@ -219,10 +260,11 @@ export class RentListingsService {
   // ─── Public: by slug ──────────────────────────────────────────────────────
 
   async findBySlug(slug: string) {
-    const listing = await this.prisma.rentListing.findUnique({
+    const found = await this.prisma.rentListing.findUnique({
       where: { slug },
       include: {
         developer: true,
+        managed: { select: PUBLIC_MANAGED_SELECT },
         listedByAgent: { select: { id: true, displayName: true, photoUrl: true, phone: true } },
         // Who a tenant deals with when an agent runs the letting.
         managingAgent: { select: { id: true, displayName: true, photoUrl: true, logoUrl: true, phone: true, whatsapp: true } },
@@ -254,7 +296,13 @@ export class RentListingsService {
         inquiries: false,
       },
     });
-    if (!listing || listing.status === 'ARCHIVED') throw new NotFoundException('Rent listing not found');
+    if (!found || found.status === 'ARCHIVED') throw new NotFoundException('Rent listing not found');
+    const { managed, ...own } = found;
+    const listing = {
+      ...own,
+      // Run by e-resi: the landlord or developer whose details the team entered.
+      developer: own.developer ?? (managed && !own.listedByAgentId ? managedAsDeveloper(managed) : null),
+    };
     if (listing.hideExactLocation) {
       // Area only: the exact spot is shared once the tenant gets in touch.
       return {
@@ -271,7 +319,9 @@ export class RentListingsService {
 
   async findMyListings(userId: string, pagination: PaginationDto, userRole: UserRole = UserRole.DEVELOPER) {
     let where: Record<string, unknown>;
-    if (userRole === UserRole.AGENT) {
+    if (userRole === UserRole.ADMIN) {
+      where = MANAGED_BY_ERESI;
+    } else if (userRole === UserRole.AGENT) {
       const agent = await this.prisma.agentProfile.findUnique({ where: { userId } });
       if (!agent) throw new ForbiddenException('Agent profile required');
       // Rentals they listed, and owners' units they were engaged to let.

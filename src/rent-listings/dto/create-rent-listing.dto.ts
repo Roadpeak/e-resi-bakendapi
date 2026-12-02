@@ -12,8 +12,11 @@ import {
   IsUrl,
   MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
 import { FurnishingType, PropertyCategory } from '@prisma/client';
+import { Type } from 'class-transformer';
+import { ManagedContactDto } from '../../managed-listings/dto/managed-listings.dto.js';
 
 export class CreateRentListingDto {
   @ApiProperty({ example: 'Westlands Heights — Rentals' })
@@ -41,6 +44,13 @@ export class CreateRentListingDto {
   @IsString()
   @IsNotEmpty()
   propertySlug?: string;
+
+  /** Admins only: the landlord or developer e-resi is letting this for. */
+  @ApiPropertyOptional({ type: ManagedContactDto })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ManagedContactDto)
+  managedContact?: ManagedContactDto;
 
   @ApiPropertyOptional({ enum: PropertyCategory, description: 'Kind of home (standalone rentals)' })
   @IsOptional()

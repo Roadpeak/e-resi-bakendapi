@@ -61,9 +61,9 @@ export class RentListingsController {
   }
 
   @Post()
-  @Roles(UserRole.DEVELOPER, UserRole.AGENT)
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Developer or agent: create rent listing' })
+  @ApiOperation({ summary: 'Developer or agent: create rent listing. Admin: create one for a landlord (managedContact)' })
   create(
     @CurrentUser() user: { id: string; role: UserRole },
     @Body() dto: CreateRentListingDto,
@@ -72,9 +72,9 @@ export class RentListingsController {
   }
 
   @Get('my/listings')
-  @Roles(UserRole.DEVELOPER, UserRole.AGENT)
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Developer or agent: list own rent listings' })
+  @ApiOperation({ summary: 'Developer or agent: list own rent listings. Admin: the ones e-resi runs' })
   findMyListings(
     @CurrentUser() user: { id: string; role: UserRole },
     @Query() pagination: PaginationDto,

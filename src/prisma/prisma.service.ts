@@ -102,4 +102,6 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get reelView() { return prismaInstance.reelView; }
   get serviceRequest() { return prismaInstance.serviceRequest; }
   get serviceRequestEvent() { return prismaInstance.serviceRequestEvent; }
+  get managedListing() { return prismaInstance.managedListing; }
+  get managedListingEmail() { return prismaInstance.managedListingEmail; }
 }

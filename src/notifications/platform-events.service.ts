@@ -536,6 +536,26 @@ export class PlatformEventsService {
     );
   }
 
+  /** A listing the e-resi team ran is now in this developer's account. */
+  async listingHandedOver(userId: string, name: string, path: string, billingNote: string) {
+    await this.toUser(
+      userId, 'GENERAL', `${name} is now yours to manage`,
+      `${name} has been moved into your e-resi account with its enquiries, viewing requests and visitor numbers. `
+      + `You can edit it, reply to people and follow its performance from your dashboard.${billingNote}`,
+      { cta: { label: 'Open the listing', path } },
+    );
+  }
+
+  /** An owner used their claim link. */
+  async managedListingClaimed(name: string, companyName: string, id: string) {
+    await this.toAdmins(
+      `${name} was claimed`,
+      `${companyName} took over ${name} from their link. It is now in their account, with its fees.`,
+      { label: 'Open the listing', path: `/admin/listings/${id}` },
+      { id, type: 'ManagedListing' },
+    );
+  }
+
   async propertySubmitted(propertyName: string, companyName: string, propertyId: string) {
     await this.toAdmins(
       'New listing awaiting review',

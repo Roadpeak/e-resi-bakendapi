@@ -1,3 +1,4 @@
+import { ManagedMailService } from '../managed-listings/managed-mail.service.js';
 import { ownerUserId } from '../properties/property-owner.js';
 import {
   BadRequestException,
@@ -17,6 +18,7 @@ export class InquiriesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly events: PlatformEventsService,
+    private readonly managedMail: ManagedMailService,
   ) {}
 
   // ─── Submit (public / authenticated) ─────────────────────────────────────
@@ -113,8 +115,9 @@ export class InquiriesService {
     }
 
     await this.events.newInquiry(
-      inquiry.property?.name ?? 'a listing', dto.name, inquiry.id,
+      inquiry.property?.name ?? inquiry.rentListing?.name ?? 'a listing', dto.name, inquiry.id,
     );
+    if (!developerUserId) void this.managedMail.lead({ propertyId, rentListingId: dto.rentListingId }, 'INQUIRY', dto.name);
     // Routed to the agent whose link brought the enquirer — see the booking
     // equivalent for the reasoning; the two must behave identically or the
     // "your agent" promise only half-holds.

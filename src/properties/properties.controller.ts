@@ -120,9 +120,9 @@ export class PropertiesController {
   }
 
   @Post()
-  @Roles(UserRole.DEVELOPER, UserRole.AGENT)
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Developer or agent: create a new property listing' })
+  @ApiOperation({ summary: 'Developer or agent: create a listing. Admin: create one for a developer (managedContact)' })
   create(
     @CurrentUser() user: { id: string; role: UserRole },
     @Body() dto: CreatePropertyDto,
@@ -131,9 +131,9 @@ export class PropertiesController {
   }
 
   @Get('my/listings')
-  @Roles(UserRole.DEVELOPER, UserRole.AGENT)
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Developer or agent: list own properties' })
+  @ApiOperation({ summary: 'Developer or agent: list own properties. Admin: the ones e-resi runs' })
   findMyProperties(
     @CurrentUser() user: { id: string; role: UserRole },
     @Query() query: QueryPropertiesDto,

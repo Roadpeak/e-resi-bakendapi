@@ -1,3 +1,4 @@
+import { ManagedMailService } from '../managed-listings/managed-mail.service.js';
 import { canManageProperty, ownerUserId } from '../properties/property-owner.js';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AnalyticsEventType, Prisma, UserRole } from '@prisma/client';
@@ -26,6 +27,7 @@ export class AnalyticsService {
     private readonly prisma: PrismaService,
     private readonly deals: DealsService,
     private readonly events: PlatformEventsService,
+    private readonly managedMail: ManagedMailService,
   ) {}
 
   // ─── Track event ──────────────────────────────────────────────────────────
@@ -88,8 +90,12 @@ export class AnalyticsService {
         rentalManager(this.prisma, rentListingId),
       ]);
       if (!viewer || !['BUYER', 'INVESTOR', 'TENANT'].includes(viewer.role)) return;
-      if (!manager || manager.userId === userId) return;
       const name = `${viewer.firstName} ${viewer.lastName}`.trim() || 'A signed-in tenant';
+      if (!manager) {
+        await this.managedMail.lead({ rentListingId }, 'VIEWER', name);
+        return;
+      }
+      if (manager.userId === userId) return;
       await this.events.newLeadForDeveloper(manager.userId, {
         type: 'GENERAL',
         title: `New lead: ${name}`,
@@ -113,8 +119,12 @@ export class AnalyticsService {
       if (!viewer || !['BUYER', 'INVESTOR', 'TENANT'].includes(viewer.role)) return;
       const agentOwner = !property?.developer ? property?.listedByAgent?.userId : undefined;
       const devUserId = property?.developer?.userId ?? agentOwner;
-      if (!devUserId || devUserId === userId) return;
       const name = `${viewer.firstName} ${viewer.lastName}`.trim() || 'A signed-in buyer';
+      if (!devUserId) {
+        await this.managedMail.lead({ propertyId }, 'VIEWER', name);
+        return;
+      }
+      if (devUserId === userId) return;
       await this.events.newLeadForDeveloper(devUserId, {
         type: 'GENERAL',
         title: `New lead: ${name}`,

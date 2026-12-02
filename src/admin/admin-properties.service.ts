@@ -62,6 +62,7 @@ export class AdminPropertiesService {
           // authority they confirmed — what a reviewer needs to approve it.
           listedByAgent: { select: { id: true, displayName: true, kind: true, kybStatus: true } },
           developerName: true,
+          managed: { select: { id: true, status: true } },
           marketingAuthorityConfirmed: true,
           mandateDocUrl: true,
           listingPlanOverride: true,
@@ -101,6 +102,10 @@ export class AdminPropertiesService {
       include: { developer: { select: { userId: true } }, listedByAgent: { select: { userId: true } } },
     });
     if (!before) throw new NotFoundException('Property not found');
+    // No owner: e-resi runs it. Publishing there also emails the developer.
+    if (!ownerUserId(before)) {
+      throw new BadRequestException('e-resi runs this listing. Publish it from Listings.');
+    }
 
     let after = await this.prisma.property.update({
       where: { slug },
@@ -214,6 +219,10 @@ export class AdminPropertiesService {
 
     const target = await this.prisma.developerProfile.findUnique({ where: { id: developerId } });
     if (!target) throw new NotFoundException('Target developer not found');
+    // Handing over also moves its rentals and chats and starts its fee.
+    if (!before.developerId && !before.listedByAgentId) {
+      throw new BadRequestException('e-resi runs this listing. Transfer it from Listings.');
+    }
 
     const after = await this.prisma.property.update({
       where: { slug },

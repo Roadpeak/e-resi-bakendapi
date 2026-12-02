@@ -1,3 +1,4 @@
+import { ManagedMailService } from '../managed-listings/managed-mail.service.js';
 import { managedRentalsWhere, rentalManager } from '../rent-listings/rental-manager.js';
 import { ownerUserId } from '../properties/property-owner.js';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
@@ -14,6 +15,7 @@ export class BookingsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly events: PlatformEventsService,
+    private readonly managedMail: ManagedMailService,
   ) {}
 
   // ─── Create (public or authenticated) ────────────────────────────────────
@@ -118,6 +120,9 @@ export class BookingsService {
           resourceType: 'Booking',
         }, '/agent/leads');
       }
+    }
+    if (!manager && !property?.developerId && !property?.listedByAgentId) {
+      void this.managedMail.lead({ propertyId, rentListingId: rental?.id }, 'BOOKING', dto.name);
     }
     // A booking that arrived through an agent's link is the agent's viewing
     // to run — they brought the client and they close the deal — so the
