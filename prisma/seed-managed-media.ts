@@ -25,6 +25,8 @@ interface Bundle {
     types: { name: string; photos: Shot[]; plan?: number }[];
     plans: { file: number; name: string; bedrooms?: number; bathrooms?: number; sqm?: number }[];
     brochure?: { file: number; name: string };
+    /** More PDFs for the listing's documents, such as floor plan packs. */
+    documents?: { file: number; name: string }[];
   }[];
 }
 
@@ -74,7 +76,7 @@ async function main() {
       const types = l.types.map((t) => ({ ...t, row: p.unitTypes.find((u) => u.name === t.name) }));
       const missing = types.filter((t) => !t.row).map((t) => t.name);
       const photos = l.gallery.length + types.reduce((n, t) => n + (t.row ? t.photos.length : 0), 1);
-      const summary = `${photos} photos, ${l.plans.length} floor plans${l.logo === undefined && l.developerLogo === undefined ? '' : ', logo'}${l.brochure ? ', brochure' : ''}`
+      const summary = `${photos} photos, ${l.plans.length} floor plans${l.logo === undefined && l.developerLogo === undefined ? '' : ', logo'}${l.brochure ? ', brochure' : ''}${l.documents?.length ? `, ${l.documents.length} more PDF` : ''}`
         + (missing.length ? ` (no home type called ${missing.join(', ')})` : '');
       if (!apply) { console.log(`would add to ${l.name}: ${summary}`); continue; }
 
@@ -119,7 +121,8 @@ async function main() {
           floorPlanUrl: t.plan === undefined ? undefined : (await up(t.plan, 'properties')).url,
         });
       }
-      const brochure = l.brochure && { ...(await up(l.brochure.file, 'documents')), name: l.brochure.name };
+      const pdfs = [];
+      for (const d of [...(l.brochure ? [l.brochure] : []), ...(l.documents ?? [])]) pdfs.push({ ...(await up(d.file, 'documents')), name: d.name });
 
       const fix = FIXES[p.name];
       const notes = (fix?.notes ?? []).reduce((n, [was, now]) => n.replace(was, now), managed.notes ?? '');
@@ -140,8 +143,8 @@ async function main() {
         ...typeRows.map(({ id, coverImageUrl, floorPlanUrl }) => prisma.unitType.update({ where: { id }, data: { coverImageUrl, floorPlanUrl } })),
         ...layouts.map(([name, was, now]) => prisma.unitType.updateMany({ where: { propertyId: p.id, name, bathrooms: was }, data: { bathrooms: now } })),
         prisma.managedListing.update({ where: { id: managed.id }, data: { ...(developerLogo ? { logoUrl: developerLogo } : {}), ...(notes.length <= 2000 ? { notes } : {}) } }),
-        ...(brochure && managed.createdById ? [prisma.document.create({
-          data: { propertyId: p.id, userId: managed.createdById, name: brochure.name, url: brochure.url, type: brochure.mimeType, sizeBytes: brochure.sizeBytes },
+        ...(pdfs.length && managed.createdById ? [prisma.document.createMany({
+          data: pdfs.map((d) => ({ propertyId: p.id, userId: managed.createdById as string, name: d.name, url: d.url, type: d.mimeType, sizeBytes: d.sizeBytes })),
         })] : []),
       ]);
       done += 1;
