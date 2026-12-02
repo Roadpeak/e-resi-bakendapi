@@ -10,6 +10,11 @@
  * Only a managed draft with no cover and no media is filled; anything the team
  * has already started on, or published, is left alone. Uploads happen first and
  * the database is written in one go, so a failed run can simply be repeated.
+ *
+ * A bundle marked `"mode": "add"` tops up listings that are already in use,
+ * live ones included. It only adds: covers, photos, plans and logos that exist
+ * stay as they are, and anything already there by name is skipped. The
+ * corrections it makes are listed in the bundle, each against the old value.
  */
 import { gunzipSync } from 'zlib';
 import type { ConfigService } from '@nestjs/config';
@@ -19,6 +24,7 @@ import { StorageService, type UploadFolder } from '../src/media/storage.service.
 
 interface Shot { file: number; title: string }
 interface Bundle {
+  mode?: 'add';
   files: { name: string; mime: string; data: string }[];
   listings: {
     name: string; hero: number; gallery: Shot[]; logo?: number; developerLogo?: number;
@@ -27,6 +33,12 @@ interface Bundle {
     brochure?: { file: number; name: string };
     /** More PDFs for the listing's documents, such as floor plan packs. */
     documents?: { file: number; name: string }[];
+    /** Add mode: amenities to append, and corrections applied only over the old value. */
+    features?: string[];
+    baths?: [type: string, was: number, now: number][];
+    captions?: [was: string, now: string][];
+    /** Add mode: a logo to use instead of one that cannot be seen, matched by its address. */
+    replaceLogo?: { file: number; was: string };
   }[];
 }
 
@@ -53,6 +65,101 @@ async function stdin() {
   return JSON.parse(gunzipSync(Buffer.concat(chunks)).toString('utf8')) as Bundle;
 }
 
+type Db = InstanceType<typeof PrismaClient>;
+
+/** Tops up one listing that is already in use. */
+async function addTo(prisma: Db, storage: StorageService, bundle: Bundle, l: Bundle['listings'][number], apply: boolean) {
+  const p = await prisma.property.findFirst({
+    where: { name: { equals: l.name, mode: 'insensitive' } },
+    include: { managed: true, media: true, floorPlans: true, unitTypes: { include: { media: true } } },
+  });
+  if (!p?.managed || p.managed.status !== 'MANAGED') { console.log(`skip  ${l.name}: not a listing we manage`); return false; }
+  const managed = p.managed;
+  const same = (a?: string | null, b?: string | null) => (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+  const renamed = (t: string | null) => l.captions?.find(([was]) => same(was, t))?.[1] ?? t;
+
+  const gallery = l.gallery.filter((g) => !p.media.some((m) => same(renamed(m.title), g.title)));
+  const plans = l.plans.filter((x) => !p.floorPlans.some((f) => same(f.name, x.name)));
+  const logo = l.logo !== undefined && !p.media.some((m) => m.title === '__logo__') ? l.logo : undefined;
+  const swap = l.replaceLogo && p.media.find((m) => m.title === '__logo__' && m.url === l.replaceLogo?.was);
+  const developerLogo = l.developerLogo !== undefined && !managed.logoUrl ? l.developerLogo : undefined;
+  const types = l.types.flatMap((t) => {
+    const row = p.unitTypes.find((u) => u.name === t.name);
+    if (!row) { console.log(`      ${l.name}: no home type called ${t.name}`); return []; }
+    return [{ row, photos: row.media.length ? [] : t.photos, plan: row.floorPlanUrl ? undefined : t.plan }];
+  }).filter((t) => t.photos.length || t.plan !== undefined);
+  const features = (l.features ?? []).filter((f) => !p.features.some((x) => same(x, f)));
+  const baths = (l.baths ?? []).filter(([n, was]) => p.unitTypes.some((u) => u.name === n && u.bathrooms === was));
+  const captions = (l.captions ?? []).filter(([was]) => p.media.some((m) => same(m.title, was)));
+
+  const parts = [
+    [gallery.length, 'photos'], [types.reduce((n, t) => n + t.photos.length, 0), 'home type photos'],
+    [plans.length, 'floor plans'], [types.filter((t) => t.plan !== undefined).length, 'home type plans'],
+    [Number(logo !== undefined) + Number(!!swap) + Number(developerLogo !== undefined), 'logos'], [features.length, 'amenities'],
+    [baths.length, 'bathroom corrections'], [captions.length, 'captions'],
+  ].filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(', ');
+  if (!parts) { console.log(`skip  ${l.name}: nothing to add`); return false; }
+  if (!apply) { console.log(`would add to ${l.name} (${p.status}): ${parts}`); return false; }
+
+  const up = (i: number, folder: UploadFolder) => upload(storage, bundle.files[i], folder);
+  const photo = async (s: Shot, at: { propertyId: string } | { unitTypeId: string }, order: number) => {
+    const { url, sizeBytes, mimeType } = await up(s.file, s.title === '__logo__' ? 'logos' : 'properties');
+    return { ...at, type: 'PHOTO' as const, url, title: s.title, order, sizeBytes, mimeType };
+  };
+  const last = Math.max(-1, ...p.media.filter((m) => m.title !== '__logo__').map((m) => m.order));
+  const media = [];
+  for (const [i, g] of gallery.entries()) media.push(await photo(g, { propertyId: p.id }, last + 1 + i));
+  if (logo !== undefined) media.push(await photo({ file: logo, title: '__logo__' }, { propertyId: p.id }, 999));
+  const swapUrl = swap && l.replaceLogo ? (await up(l.replaceLogo.file, 'logos')).url : undefined;
+  const developerLogoUrl = developerLogo === undefined ? undefined : (await up(developerLogo, 'logos')).url;
+  const planRows = [];
+  for (const [i, { file, ...x }] of plans.entries()) {
+    planRows.push({ ...x, order: p.floorPlans.length + i, propertyId: p.id, imageUrl: (await up(file, 'properties')).url });
+  }
+  const typeRows = [];
+  for (const t of types) {
+    const rows = [];
+    for (const [i, s] of t.photos.entries()) rows.push(await photo(s, { unitTypeId: t.row.id }, i));
+    media.push(...rows);
+    typeRows.push({
+      id: t.row.id, coverImageUrl: t.row.coverImageUrl ? undefined : rows[0]?.url,
+      floorPlanUrl: t.plan === undefined ? undefined : (await up(t.plan, 'properties')).url,
+    });
+  }
+  const data = p.submissionData as { development?: { unitLayouts?: { name: string; bathrooms: string }[] } } | null;
+  for (const [name, , now] of baths) {
+    const row = data?.development?.unitLayouts?.find((u) => u.name === name);
+    if (row) row.bathrooms = String(now);
+  }
+
+  await prisma.$transaction([
+    prisma.property.update({
+      where: { id: p.id },
+      data: { ...(features.length ? { features: [...p.features, ...features] } : {}), ...(baths.length && data ? { submissionData: data } : {}) },
+    }),
+    prisma.mediaAsset.createMany({ data: media }),
+    prisma.floorPlan.createMany({ data: planRows }),
+    ...typeRows.map(({ id, ...d }) => prisma.unitType.update({ where: { id }, data: d })),
+    ...baths.map(([name, was, now]) => prisma.unitType.updateMany({ where: { propertyId: p.id, name, bathrooms: was }, data: { bathrooms: now } })),
+    ...captions.map(([was, now]) => prisma.mediaAsset.updateMany({ where: { propertyId: p.id, title: was }, data: { title: now } })),
+    ...(swap && swapUrl ? [prisma.mediaAsset.update({ where: { id: swap.id }, data: { url: swapUrl } })] : []),
+    ...(developerLogoUrl ? [prisma.managedListing.update({ where: { id: managed.id }, data: { logoUrl: developerLogoUrl } })] : []),
+  ]);
+  console.log(`added to ${l.name}: ${parts}`);
+  return true;
+}
+
+async function upload(storage: StorageService, f: Bundle['files'][number], folder: UploadFolder) {
+  const buffer = Buffer.from(f.data, 'base64');
+  for (let attempt = 1; ; attempt += 1) {
+    try { return { ...(await storage.upload(folder, f.name, buffer, f.mime)), mimeType: f.mime }; }
+    catch (err) {
+      if (attempt === 3) throw err;
+      await new Promise((r) => setTimeout(r, attempt * 2000));
+    }
+  }
+}
+
 async function main() {
   const apply = process.argv.includes('--apply');
   const url = process.env.DATABASE_URL;
@@ -63,6 +170,7 @@ async function main() {
   try {
     let done = 0;
     for (const l of bundle.listings) {
+      if (bundle.mode === 'add') { if (await addTo(prisma, storage, bundle, l, apply)) done += 1; continue; }
       const p = await prisma.property.findFirst({
         where: { name: { equals: l.name, mode: 'insensitive' } },
         include: { managed: true, unitTypes: { include: { _count: { select: { media: true } } } }, _count: { select: { media: true, floorPlans: true } } },
@@ -81,17 +189,7 @@ async function main() {
       if (!apply) { console.log(`would add to ${l.name}: ${summary}`); continue; }
 
       // Each row gets its own copy: deleting one in admin deletes its file.
-      const up = async (i: number, folder: UploadFolder) => {
-        const f = bundle.files[i];
-        const buffer = Buffer.from(f.data, 'base64');
-        for (let attempt = 1; ; attempt += 1) {
-          try { return { ...(await storage.upload(folder, f.name, buffer, f.mime)), mimeType: f.mime }; }
-          catch (err) {
-            if (attempt === 3) throw err;
-            await new Promise((r) => setTimeout(r, attempt * 2000));
-          }
-        }
-      };
+      const up = (i: number, folder: UploadFolder) => upload(storage, bundle.files[i], folder);
       const shots = async (list: Shot[], at: { propertyId: string } | { unitTypeId: string }) => {
         const rows = [];
         for (const [order, s] of list.entries()) {
@@ -150,7 +248,7 @@ async function main() {
       done += 1;
       console.log(`added to ${l.name}: ${summary}`);
     }
-    console.log(apply ? `\n${done} drafts filled. Nothing was published and no emails were sent.` : '\nNothing was changed. Run again with --apply to upload.');
+    console.log(apply ? `\n${done} listings ${bundle.mode === 'add' ? 'topped up' : 'filled'}. Nothing was published and no emails were sent.` : '\nNothing was changed. Run again with --apply to upload.');
   } finally {
     await prisma.$disconnect();
   }
