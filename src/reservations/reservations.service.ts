@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ReservationStage, UnitStatus, UserRole } from '@prisma/client';
+import { creditedAgent } from '../agents/agent-scope.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { OwnershipsService } from '../rent-listings/ownerships.service.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
@@ -27,24 +28,6 @@ export class ReservationsService {
    * availability and, when the offer maps to a physical unit, reserves that
    * too so the for-sale and rental views stay consistent.
    */
-  /**
-   * Validate a referral before crediting it.
-   *
-   * Same rule as inquiries and bookings: the id comes from a query string on
-   * a link anyone can edit, so an unknown or unapproved agent is ignored
-   * rather than rejected. A reservation is the closest thing to a sale, so
-   * losing it over a bad referral would be the worst possible trade.
-   */
-  private async resolveAgent(agentId?: string): Promise<string | null> {
-    if (!agentId) return null;
-    const agent = await this.prisma.agentProfile.findUnique({
-      where: { id: agentId },
-      select: { id: true, kybStatus: true },
-    });
-    if (!agent || agent.kybStatus !== 'APPROVED') return null;
-    return agent.id;
-  }
-
   async createForRentUnit(
     rentUnitId: string,
     userId: string,
@@ -66,7 +49,7 @@ export class ReservationsService {
 
     // Resolved outside the transaction: it is a read against unrelated data,
     // and holding the row locks open for it would serialise reservations.
-    const agentId = await this.resolveAgent(referredBy);
+    const agentId = await creditedAgent(this.prisma, referredBy, { rentListingId: rentUnit.rentListing.id });
 
     return this.prisma.$transaction(async (tx) => {
       await tx.rentUnit.update({
@@ -122,7 +105,7 @@ export class ReservationsService {
       ? new Date(dto.expiresAt)
       : new Date(Date.now() + 48 * 60 * 60 * 1000); // 48 hours default
 
-    const agentId = await this.resolveAgent(dto.agentId);
+    const agentId = await creditedAgent(this.prisma, dto.agentId, { propertyId: unit.propertyId });
 
     const [reservation] = await this.prisma.$transaction([
       this.prisma.reservation.create({

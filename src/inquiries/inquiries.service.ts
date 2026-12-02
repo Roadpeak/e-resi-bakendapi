@@ -7,6 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InquiryStatus, UserRole } from '@prisma/client';
+import { creditedAgent } from '../agents/agent-scope.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
 import { PaginationDto, paginateMeta } from '../common/dto/pagination.dto.js';
@@ -22,24 +23,6 @@ export class InquiriesService {
   ) {}
 
   // ─── Submit (public / authenticated) ─────────────────────────────────────
-
-  /**
-   * Validate a referral before crediting it.
-   *
-   * The id arrives from a query string on a link anyone can edit, so it is
-   * treated as a claim, not a fact: an unknown, unverified or delisted agent
-   * is ignored rather than rejected. Failing the lead would punish the buyer
-   * for a bad link — losing the credit only affects the referral.
-   */
-  private async resolveAgent(agentId?: string): Promise<string | null> {
-    if (!agentId) return null;
-    const agent = await this.prisma.agentProfile.findUnique({
-      where: { id: agentId },
-      select: { id: true, kybStatus: true },
-    });
-    if (!agent || agent.kybStatus !== 'APPROVED') return null;
-    return agent.id;
-  }
 
   async create(dto: CreateInquiryDto, userId?: string) {
     if (!dto.propertySlug && !dto.rentListingId) {
@@ -62,14 +45,14 @@ export class InquiriesService {
       if (!listing) throw new NotFoundException('Rent listing not found');
       // A listing an agent manages routes its inquiries to that agent by
       // default — finding the tenant is exactly what they were engaged for.
-      // An explicit ?ref= attribution still wins: whoever brought the
-      // enquirer keeps the credit.
+      // A ?ref= from another agent who also handles it still wins: whoever
+      // brought the enquirer keeps the credit.
       if (listing.managerKind === 'AGENT' && listing.managingAgentId) {
         managingAgentId = listing.managingAgentId;
       }
     }
 
-    const agentId = (await this.resolveAgent(dto.agentId)) ?? managingAgentId;
+    const agentId = (await creditedAgent(this.prisma, dto.agentId, { propertyId, rentListingId: dto.rentListingId })) ?? managingAgentId;
 
     const inquiry = await this.prisma.inquiry.create({
       data: {

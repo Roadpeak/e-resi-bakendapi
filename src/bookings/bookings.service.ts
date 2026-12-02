@@ -3,6 +3,7 @@ import { managedRentalsWhere, rentalManager } from '../rent-listings/rental-mana
 import { ownerUserId } from '../properties/property-owner.js';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { BookingStatus, UserRole } from '@prisma/client';
+import { creditedAgent } from '../agents/agent-scope.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
 import { PaginationDto, paginateMeta } from '../common/dto/pagination.dto.js';
@@ -21,24 +22,6 @@ export class BookingsService {
   // ─── Create (public or authenticated) ────────────────────────────────────
 
 
-  /**
-   * Validate a referral before crediting it.
-   *
-   * The id arrives from a query string on a link anyone can edit, so it is
-   * treated as a claim, not a fact: an unknown, unverified or delisted agent
-   * is ignored rather than rejected. Failing the lead would punish the buyer
-   * for a bad link — losing the credit only affects the referral.
-   */
-  private async resolveAgent(agentId?: string): Promise<string | null> {
-    if (!agentId) return null;
-    const agent = await this.prisma.agentProfile.findUnique({
-      where: { id: agentId },
-      select: { id: true, kybStatus: true },
-    });
-    if (!agent || agent.kybStatus !== 'APPROVED') return null;
-    return agent.id;
-  }
-
   async create(dto: CreateBookingDto, userId?: string) {
     if (!dto.propertySlug && !dto.rentListingId) {
       throw new BadRequestException('Either propertySlug or rentListingId is required');
@@ -48,7 +31,6 @@ export class BookingsService {
       : null;
     if (dto.propertySlug && !property) throw new NotFoundException('Property not found');
 
-    const agentId = await this.resolveAgent(dto.agentId);
     // A viewing asked for from a rental belongs to that rental — only when it
     // really is a rental in this building. A standalone rental (no
     // development) is booked on its own.
@@ -60,6 +42,7 @@ export class BookingsService {
       : null;
     if (!property && !rental) throw new NotFoundException('Rent listing not found');
     const propertyId = property?.id ?? rental?.propertyId ?? null;
+    const agentId = await creditedAgent(this.prisma, dto.agentId, { propertyId, rentListingId: rental?.id });
 
     const booking = await this.prisma.booking.create({
       data: {
