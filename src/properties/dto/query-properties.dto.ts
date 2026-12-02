@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBooleanString, IsEnum, IsIn, IsNumberString, IsOptional, IsString } from 'class-validator';
+import { IsBooleanString, IsEnum, IsIn, IsNumberString, IsOptional, IsString, MaxLength } from 'class-validator';
 import { PropertyCategory, PropertyStatus } from '@prisma/client';
 import { PaginationDto } from '../../common/dto/pagination.dto.js';
 
@@ -64,4 +64,15 @@ export class QueryPropertiesDto extends PaginationDto {
   @IsOptional()
   @IsIn(['featured', 'newest', 'price_asc', 'price_desc'])
   sortBy?: string;
+
+  @ApiPropertyOptional({ example: '-1.284,36.782', description: 'Visitor position as lat,lng: nearest first in the default order' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  near?: string;
+
+  @ApiPropertyOptional({ example: 'true', description: 'The position is only good to a city' })
+  @IsOptional()
+  @IsBooleanString()
+  nearApprox?: string;
 }

@@ -7,7 +7,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import { PropertyStatus, UserRole } from '@prisma/client';
+import { PropertyStatus, UserRole, type Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   MANAGED_BY_ERESI, PUBLIC_MANAGED_SELECT, managedAsDeveloper, managedCreate,
@@ -16,6 +16,7 @@ import { clearDeleteBlockers } from './delete-blockers.js';
 import {
   isReservedDomain, normaliseDomain, normaliseSubdomain, subdomainOf, subdomainProblem,
 } from './custom-domain.js';
+import { orderByDistance, parseNear } from './near.util.js';
 import { ProductionOrdersService } from '../production-tiers/production-orders.service.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
 import { DomainsService } from '../domains/domains.service.js';
@@ -266,31 +267,42 @@ export class PropertiesService {
             ? [{ priceFrom: 'desc' as const }]
             : [{ isFeatured: 'desc' as const }, { createdAt: 'desc' as const }];
 
-    const [data, total] = await Promise.all([
-      this.prisma.property.findMany({
-        where,
-        skip: query.skip,
-        take: query.limit,
-        orderBy,
-        include: {
-          developer: { select: { companyName: true, logoUrl: true } },
-          managed: { select: PUBLIC_MANAGED_SELECT },
-          // Open rent listings tell a card whether to say Renting as well as (or instead of) Selling.
-          _count: {
-            select: {
-              units: true,
-              rentListings: { where: { status: { in: ['AVAILABLE', 'PARTIALLY_AVAILABLE'] } } },
-            },
-          },
-          // Card gallery strips only need a few thumbnails, not the full asset shape.
-          media: {
-            orderBy: { order: 'asc' },
-            take: 8,
-            select: { url: true, title: true },
-          },
+    const include = {
+      developer: { select: { companyName: true, logoUrl: true } },
+      managed: { select: PUBLIC_MANAGED_SELECT },
+      // Open rent listings tell a card whether to say Renting as well as (or instead of) Selling.
+      _count: {
+        select: {
+          units: true,
+          rentListings: { where: { status: { in: ['AVAILABLE', 'PARTIALLY_AVAILABLE'] } } },
         },
+      },
+      // Card gallery strips only need a few thumbnails, not the full asset shape.
+      media: {
+        orderBy: { order: 'asc' },
+        take: 8,
+        select: { url: true, title: true },
+      },
+    } satisfies Prisma.PropertyInclude;
+
+    // Nearest first, unless the visitor picked an order of their own. Every
+    // match is measured, not just this page, or page 1 would not be the nearest.
+    const at = !query.sortBy || query.sortBy === 'featured' ? parseNear(query.near, query.nearApprox) : null;
+    const near = at && orderByDistance(
+      await this.prisma.property.findMany({
+        where, orderBy, select: { id: true, latitude: true, longitude: true, neighborhood: true, isFeatured: true },
       }),
-      this.prisma.property.count({ where }),
+      at,
+    );
+    const pageOf = near?.order.slice(query.skip, query.skip + (query.limit ?? 20));
+    const place = new Map(pageOf?.map((o, i) => [o.id, { ...o, i }]));
+
+    const [data, total] = await Promise.all([
+      pageOf
+        ? this.prisma.property.findMany({ where: { id: { in: pageOf.map((o) => o.id) } }, include })
+          .then((rows) => rows.sort((x, y) => (place.get(x.id)?.i ?? 0) - (place.get(y.id)?.i ?? 0)))
+        : this.prisma.property.findMany({ where, skip: query.skip, take: query.limit, orderBy, include }),
+      near ? near.order.length : this.prisma.property.count({ where }),
     ]);
 
     return {
@@ -298,8 +310,12 @@ export class PropertiesService {
         ...p,
         developer: p.developer ?? (managed && !p.listedByAgentId
           ? { companyName: managed.ownerName, logoUrl: managed.logoUrl } : null),
+        // A rough position says which ring a listing is in, never how far away it is.
+        ...(near && at?.exact && { distanceKm: place.get(p.id)?.km ?? null }),
+        ...(near && !at?.exact && { distanceRing: Number.isFinite(place.get(p.id)?.ring) ? place.get(p.id)?.ring : null }),
       })),
       meta: {
+        near: near ? { exact: Boolean(at?.exact), area: near.area } : null,
         total,
         page: query.page ?? 1,
         limit: query.limit ?? 20,

@@ -4,6 +4,8 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
+  Headers,
   Param,
   Patch,
   Post,
@@ -69,6 +71,26 @@ export class PropertiesController {
       ? Math.min(Math.max(parsedRadius, 250), 10_000)
       : 3000;
     return this.nearby.suggest(latitude, longitude, metres);
+  }
+
+  /**
+   * Roughly where the visitor is, from what Cloudflare adds to the request.
+   * Good to a city at best. Above ':slug' for the same reason as above.
+   */
+  @Public()
+  @Get('visitor-area')
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: 'Public: the visitor\'s rough position, from their connection' })
+  visitorArea(@Headers() h: Record<string, string | undefined>) {
+    const lat = Number.parseFloat(h['cf-iplatitude'] ?? '');
+    const lng = Number.parseFloat(h['cf-iplongitude'] ?? '');
+    const country = h['cf-ipcountry']?.toUpperCase();
+    return {
+      city: h['cf-ipcity'] ?? null,
+      country: country && !['XX', 'T1'].includes(country) ? country : null,
+      latitude: Number.isFinite(lat) && Number.isFinite(lng) ? lat : null,
+      longitude: Number.isFinite(lat) && Number.isFinite(lng) ? lng : null,
+    };
   }
 
   /** Above ':slug' for the same reason as nearby-suggestions. */
