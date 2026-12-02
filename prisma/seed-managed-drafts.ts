@@ -3,6 +3,7 @@
  *
  *   node dist/prisma/seed-managed-drafts.js            # shows what it would do
  *   node dist/prisma/seed-managed-drafts.js --apply    # creates the drafts
+ *   ... --batch=1                                  # an earlier batch; default is the newest
  *   npm run seed:drafts:dev -- --apply                 # development, via tsx
  *
  * Nobody is emailed, and drafts stay out of search, listings and the sitemap.
@@ -22,7 +23,15 @@ import { claimCode } from '../src/managed-listings/managed-contact.js';
 import { subdomainProblem } from '../src/properties/custom-domain.js';
 import { slugify, uniqueSlug } from '../src/rent-listings/slug.util.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
-import { BATCH, type DraftListing } from './managed-drafts/batch-1.js';
+import { BATCH as BATCH_1, type DraftListing } from './managed-drafts/batch-1.js';
+import { BATCH as BATCH_2 } from './managed-drafts/batch-2.js';
+
+/**
+ * One batch per run, the newest unless --batch=N says otherwise. Drafts are
+ * matched by name, so going back over an old batch would recreate any that the
+ * team has since renamed or deleted.
+ */
+const BATCHES = [BATCH_1, BATCH_2];
 
 /** Positions from OpenStreetMap. Distances are straight-line, as in the wizard. */
 const LANDMARKS: [string, AmenityType, number, number][] = [
@@ -97,6 +106,10 @@ function submissionData(d: DraftListing, places: ReturnType<typeof nearby>) {
 
 async function main() {
   const apply = process.argv.includes('--apply');
+  const number = Number(process.argv.find((a) => a.startsWith('--batch='))?.slice(8) ?? BATCHES.length);
+  const batch = BATCHES[number - 1];
+  if (!batch) throw new Error(`There is no such batch; choose 1 to ${BATCHES.length}`);
+  console.log(`Batch ${number} of ${BATCHES.length}`);
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set');
   const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) });
@@ -111,7 +124,7 @@ async function main() {
     if (!admin) throw new Error(email ? `No active admin with the email ${email}` : 'No active admin account');
 
     let made = 0;
-    for (const d of BATCH) {
+    for (const d of batch) {
       if (d.tagline.length > 200) throw new Error(`Tagline for ${d.name} is over 200 characters`);
       const notes = privateNotes(d);
       const existing = await prisma.property.findFirst({
