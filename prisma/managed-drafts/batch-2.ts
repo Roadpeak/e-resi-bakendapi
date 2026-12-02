@@ -36,7 +36,7 @@ A 20% deposit secures a home, with the balance in monthly or quarterly instalmen
     areaDescription: 'Riverside Drive is a calm diplomatic address with Riverside Square, offices and restaurants close by, and Westlands a few minutes away.',
     units: [
       { name: '1 Bedroom', bedrooms: 1, bathrooms: 1, sqm: 64, priceFrom: 8_800_000, priceTo: 9_700_000 },
-      { name: '2 Bedroom · 96 sqm', bedrooms: 2, bathrooms: 2, sqm: 96, priceFrom: 12_000_000, priceTo: 12_900_000 },
+      { name: '2 Bedroom · 96 sqm', bedrooms: 2, bathrooms: 1, sqm: 96, priceFrom: 12_000_000, priceTo: 12_900_000 },
       { name: '2 Bedroom · 99 sqm', bedrooms: 2, bathrooms: 2, sqm: 99, priceFrom: 12_800_000, priceTo: 13_700_000 },
       { name: '2 Bedroom Duplex · 126 sqm', bedrooms: 2, bathrooms: 3, sqm: 126, priceFrom: 15_600_000, priceTo: 16_400_000, features: ['Two levels', 'Both bedrooms en-suite', 'Guest washroom'] },
       { name: '2 Bedroom Duplex · 128 sqm', bedrooms: 2, bathrooms: 3, sqm: 128, priceFrom: 15_800_000, priceTo: 16_600_000, features: ['Two levels', 'Both bedrooms en-suite', 'Balconies on both levels'] },
@@ -53,7 +53,7 @@ A 20% deposit secures a home, with the balance in monthly or quarterly instalmen
       'PRICES are from agents, who agree on every starting price. The developer publishes none.',
       'COMPLETION: 31 December 2028 per two agents; one page also says August 2028.',
       'STAGE: "under construction" is assumed from the sales material. Confirm it has started.',
-      'UNITS: 212 is from the NEMA report, which also has two penthouses that nobody advertises. Bathrooms are from an agent’s floor plans; the 2 bedroom apartments are an estimate.',
+      'UNITS: 212 is from the NEMA report, which also has two penthouses that nobody advertises. Bathrooms are from floor plans.',
       'OTHER PHONES on the site: 0118 333 777, 0117 366 666, 0713 005 555.',
     ],
     sources: ['https://www.seasons.ke/', 'https://realtors.co.ke/property/seasons-riverside-apartments-for-sale-in-riverside-nairobi/', 'https://gna.co.ke/project/seasons-riverside-apartments-duplexes-riverside-drive/', 'https://block.ke/property/4-bedroom-duplex-dsq-for-sale-at-seasons-riverside/', 'NEMA ENVIS-00504 / EIA 2455'],
@@ -125,16 +125,16 @@ A 20% deposit secures a home, with the balance in quarterly instalments to compl
     unitFeatures: ['Floor-to-ceiling windows', 'Smart home features', 'Private balcony', 'DSQ'],
     areaDescription: 'Muthangari Drive runs between Waiyaki Way and Lavington, with Westlands’ malls and offices on one side and Lavington’s schools on the other.',
     units: [
-      { name: '3 Bedroom + Study + DSQ · 156 sqm', bedrooms: 3, sqm: 155.82, priceFrom: 24_610_000, priceTo: 27_890_000, features: ['Study', 'DSQ'] },
-      { name: '3 Bedroom + Study + DSQ · 161 sqm', bedrooms: 3, sqm: 160.65, features: ['Study', 'DSQ'] },
-      { name: '4 Bedroom + DSQ · 213 sqm', bedrooms: 4, sqm: 213, priceFrom: 33_650_000, priceTo: 37_270_000, features: ['DSQ'] },
+      { name: '3 Bedroom + Study + DSQ · 156 sqm', bedrooms: 3, bathrooms: 3, sqm: 155.82, priceFrom: 24_610_000, priceTo: 27_890_000, features: ['Study', 'DSQ'] },
+      { name: '3 Bedroom + Study + DSQ · 161 sqm', bedrooms: 3, bathrooms: 3, sqm: 160.65, features: ['Study', 'DSQ'] },
+      { name: '4 Bedroom + DSQ · 213 sqm', bedrooms: 4, bathrooms: 4, sqm: 213, priceFrom: 33_650_000, priceTo: 37_270_000, features: ['DSQ'] },
     ],
     contact: {
       ownerName: 'A-One Corporation', email: 'sales@pandora.co.ke', phone: '+254113111888', website: 'https://pandora.co.ke',
       about: 'A-One Corporation is the developer of Pandora Residences on Muthangari Drive.', ...live,
     },
     notes: [
-      'BATHROOMS are not published for any home and default to 1. Fill them in from the floor plans before publishing.',
+      'BATHROOMS are counted from the developer’s floor plans, without the DSQ’s. The 4 bedroom plan is the 194 sqm home in Tower 2, so confirm the 213 sqm one.',
       '2 BEDROOMS (85 to 109 sqm) are left out: one agent marked them sold out (8 Oct 2026). Another still shows them from 11.69M, and the developer’s site still offers them. Ask.',
       'ALSO LEFT OUT: the 129 sqm 3 bedroom (17.69M to 19.62M) and 200 sqm 4 bedroom (27.33M to 30.33M), which only appear on an older list.',
       'PRICES are from agents. The 161 sqm price is blank because the only source repeats the 4 bedroom price there, and it prints the 4 bedroom top price as "307.27M", read here as 37.27M.',
@@ -184,7 +184,7 @@ A booking fee of KES 100,000 reserves a home. Prices vary by floor. Ask for the 
     notes: [
       'APPROVAL: the NEMA notice inviting public comment came out on 2 Oct 2026 (Gazette Notice 15939). That is an application, not a licence. Ask for the NEMA licence and county approval before publishing.',
       'DEVELOPER: Stellar Bay Limited comes from that notice as reported by Business Radar; the project site names no company. Its "20+ years, 30+ projects" claim is unverified and left out.',
-      'EMAIL: the site shows inquiries@stellarbayliving.com, used here. The prospect list had inquiries@stellarbay.net, which the site does not show.',
+      'EMAIL: the site shows inquiries@stellarbayliving.com, used here. Its brochure shows inquiries@stellarbay.net instead, so try both. The brochure also says 741 homes, not 697.',
       'COMPLETION is blank: agents say Q2 2028, March 2029 and Q4 2029. One gives 28 Nov 2026 for groundbreaking.',
       'SIZE: 697 homes per the site and the notice (agents say 597). The notice says 30 storeys; the site says twin towers.',
       'PRICES are from two agents who agree. A third is rounder and higher (studio 7M, 2 bed 13M to 14M). Bathrooms are from an agent’s floor plans.',
