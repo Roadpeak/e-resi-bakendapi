@@ -8,6 +8,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PropertyStatus, UserRole, type Prisma } from '@prisma/client';
+import { creditedAgent } from '../agents/agent-scope.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   MANAGED_BY_ERESI, PUBLIC_MANAGED_SELECT, managedAsDeveloper, managedCreate,
@@ -17,6 +18,8 @@ import {
   isReservedDomain, normaliseDomain, normaliseSubdomain, subdomainOf, subdomainProblem,
 } from './custom-domain.js';
 import { orderByDistance, parseNear } from './near.util.js';
+import { orderByPrice, priceRange, type ShillingRates } from './price.util.js';
+import { ExchangeRateService } from '../admin/exchange-rate.service.js';
 import { ProductionOrdersService } from '../production-tiers/production-orders.service.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
 import { DomainsService } from '../domains/domains.service.js';
@@ -96,7 +99,33 @@ export class PropertiesService {
     private readonly events: PlatformEventsService,
     private readonly domains: DomainsService,
     private readonly domainBilling: DomainBillingService,
+    private readonly fx: ExchangeRateService,
   ) {}
+
+  private shillings: { rates: Map<string, number>; until: number } = { rates: new Map([['KES', 1]]), until: 0 };
+
+  /** Shillings to one of each currency in use, refreshed hourly. */
+  private async shillingRates(): Promise<ShillingRates> {
+    if (Date.now() < this.shillings.until) return this.shillings.rates;
+    const used = await this.prisma.property.findMany({ distinct: ['currency'], select: { currency: true } });
+    const rates = new Map([['KES', 1]]);
+    let complete = true;
+    for (const { currency } of used) {
+      if (currency === 'KES') continue;
+      try {
+        // Both legs from USD: the rate cache holds one base and refetches for any other.
+        const kes = (await this.fx.getRate('USD', 'KES')).rate;
+        rates.set(currency, kes / (await this.fx.getRate('USD', currency)).rate);
+      } catch {
+        complete = false;
+        const last = this.shillings.rates.get(currency);
+        if (last) rates.set(currency, last);
+      }
+    }
+    // After a failure, try again soon, but not on every search.
+    this.shillings = { rates, until: Date.now() + (complete ? 60 : 5) * 60_000 };
+    return rates;
+  }
 
   /**
    * Turn selected production services into order rows. Never allowed to fail
@@ -229,7 +258,11 @@ export class PropertiesService {
     const priceMax = query.priceMax ? Number(query.priceMax) : undefined;
     const bedrooms = query.bedrooms ? Number(query.bedrooms) : undefined;
 
-    const where: Record<string, unknown> = {
+    const byPrice = query.sortBy === 'price_asc' ? 'asc' : query.sortBy === 'price_desc' ? 'desc' : null;
+    const ranged = priceMin !== undefined || priceMax !== undefined;
+    const rates = byPrice || ranged ? await this.shillingRates() : null;
+
+    const where: Prisma.PropertyWhereInput = {
       // Public browse: only listed statuses, whatever the caller asks for.
       status: query.status && ([PropertyStatus.ACTIVE, PropertyStatus.OFF_PLAN, PropertyStatus.SOLD_OUT] as PropertyStatus[]).includes(query.status)
         ? query.status : PropertyStatus.ACTIVE,
@@ -238,15 +271,15 @@ export class PropertiesService {
       ...(query.neighborhood && { neighborhood: { contains: query.neighborhood, mode: 'insensitive' } }),
       ...(query.has3DTour === 'true' && { has3DTour: true }),
       ...(query.hasVRTour === 'true' && { hasVRTour: true }),
-      // priceFrom is the advertised entry price, so range filters compare against it
-      ...((priceMin !== undefined || priceMax !== undefined) && {
-        priceFrom: {
-          ...(priceMin !== undefined && { gte: priceMin }),
-          ...(priceMax !== undefined && { lte: priceMax }),
-        },
-      }),
-      // match on the units actually offered rather than a property-level field
-      ...(bedrooms !== undefined && { units: { some: { bedrooms: { gte: bedrooms } } } }),
+      AND: [
+        // priceFrom is the advertised entry price, so range filters compare against it
+        ...(ranged && rates ? [priceRange(priceMin, priceMax, rates)] : []),
+        // Match on the homes actually offered. Many developments list home
+        // types without entering every unit, so either counts.
+        ...(bedrooms !== undefined ? [{
+          OR: [{ units: { some: { bedrooms: { gte: bedrooms } } } }, { unitTypes: { some: { bedrooms: { gte: bedrooms } } } }],
+        }] : []),
+      ],
       ...(term && {
         OR: [
           { name: { contains: term, mode: 'insensitive' } },
@@ -261,11 +294,7 @@ export class PropertiesService {
     const orderBy =
       query.sortBy === 'newest'
         ? [{ createdAt: 'desc' as const }]
-        : query.sortBy === 'price_asc'
-          ? [{ priceFrom: 'asc' as const }]
-          : query.sortBy === 'price_desc'
-            ? [{ priceFrom: 'desc' as const }]
-            : [{ isFeatured: 'desc' as const }, { createdAt: 'desc' as const }];
+        : [{ isFeatured: 'desc' as const }, { createdAt: 'desc' as const }];
 
     const include = {
       developer: { select: { companyName: true, logoUrl: true } },
@@ -294,15 +323,20 @@ export class PropertiesService {
       }),
       at,
     );
-    const pageOf = near?.order.slice(query.skip, query.skip + (query.limit ?? 20));
-    const place = new Map(pageOf?.map((o, i) => [o.id, { ...o, i }]));
+    // Orders the database cannot work out: by distance, or by price across currencies.
+    const ids = near ? near.order.map((o) => o.id)
+      : byPrice && rates ? orderByPrice(
+        await this.prisma.property.findMany({ where, orderBy, select: { id: true, priceFrom: true, currency: true } }), byPrice, rates,
+      ) : null;
+    const pageOf = ids?.slice(query.skip, query.skip + (query.limit ?? 20));
+    const place = new Map(near?.order.map((o) => [o.id, o]));
 
     const [data, total] = await Promise.all([
       pageOf
-        ? this.prisma.property.findMany({ where: { id: { in: pageOf.map((o) => o.id) } }, include })
-          .then((rows) => rows.sort((x, y) => (place.get(x.id)?.i ?? 0) - (place.get(y.id)?.i ?? 0)))
+        ? this.prisma.property.findMany({ where: { id: { in: pageOf } }, include })
+          .then((rows) => rows.sort((x, y) => pageOf.indexOf(x.id) - pageOf.indexOf(y.id)))
         : this.prisma.property.findMany({ where, skip: query.skip, take: query.limit, orderBy, include }),
-      near ? near.order.length : this.prisma.property.count({ where }),
+      ids ? ids.length : this.prisma.property.count({ where }),
     ]);
 
     return {
@@ -322,6 +356,12 @@ export class PropertiesService {
         totalPages: Math.ceil(total / (query.limit ?? 20)),
       },
     };
+  }
+
+  /** Whether this agent handles this property, for the "your agent" bar. */
+  async handledBy(slug: string, agentId: string) {
+    const property = await this.prisma.property.findUnique({ where: { slug }, select: { id: true } });
+    return { handles: Boolean(property && await creditedAgent(this.prisma, agentId, { propertyId: property.id })) };
   }
 
   // ─── Get by slug (public) ─────────────────────────────────────────────────

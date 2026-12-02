@@ -135,6 +135,13 @@ export class PropertiesController {
   }
 
   @Public()
+  @Get(':slug/handled-by/:agentId')
+  @ApiOperation({ summary: 'Public: whether an agent handles this property' })
+  handledBy(@Param('slug') slug: string, @Param('agentId') agentId: string) {
+    return this.propertiesService.handledBy(slug, agentId);
+  }
+
+  @Public()
   @Get(':slug')
   @ApiOperation({ summary: 'Public: get property detail by slug' })
   findBySlug(@Param('slug') slug: string) {
