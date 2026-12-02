@@ -24,6 +24,8 @@ export class UpdateReelDto {
 
 export class FeedQueryDto {
   @ApiPropertyOptional({ enum: ['SALE', 'RENT'] }) @IsOptional() @IsIn(['SALE', 'RENT']) deal?: 'SALE' | 'RENT';
+  @ApiPropertyOptional({ enum: ['SALE', 'RENT'], description: 'Only reels linked to this kind of listing. `deal` merely prefers them.' })
+  @IsOptional() @IsIn(['SALE', 'RENT']) only?: 'SALE' | 'RENT';
   @ApiPropertyOptional() @IsOptional() @IsString() agentId?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() developerId?: string;
   @ApiPropertyOptional({ description: 'Show this reel first' }) @IsOptional() @IsString() start?: string;

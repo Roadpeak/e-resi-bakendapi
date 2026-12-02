@@ -251,6 +251,7 @@ export class ReelsService implements OnModuleInit {
       status: 'PUBLISHED',
       ...(q.agentId && { agentId: q.agentId }),
       ...(q.developerId && { developerId: q.developerId }),
+      ...(q.only && { deal: q.only }),
     };
     const pool = await this.prisma.reel.findMany({ where, orderBy: { createdAt: 'desc' }, take: 400, include: OWNER_SELECT });
     if (pool.length === 0) return { items: [], nextOffset: null };
