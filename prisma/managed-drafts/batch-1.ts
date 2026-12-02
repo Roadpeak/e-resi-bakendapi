@@ -16,6 +16,8 @@ export interface DraftUnit {
 export interface DraftListing {
   name: string; tagline: string; description: string;
   category: PropertyCategory;
+  /** What every price is in. Shillings unless the developer sells in something else. */
+  currency?: 'USD';
   addressLine: string; neighborhood: string;
   /** Pin. `exactPin` only when the developer or a filing published it. */
   latitude: number; longitude: number; exactPin?: boolean;

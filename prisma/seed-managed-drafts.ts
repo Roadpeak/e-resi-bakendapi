@@ -25,13 +25,14 @@ import { slugify, uniqueSlug } from '../src/rent-listings/slug.util.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import { BATCH as BATCH_1, type DraftListing } from './managed-drafts/batch-1.js';
 import { BATCH as BATCH_2 } from './managed-drafts/batch-2.js';
+import { BATCH as BATCH_3 } from './managed-drafts/batch-3.js';
 
 /**
  * One batch per run, the newest unless --batch=N says otherwise. Drafts are
  * matched by name, so going back over an old batch would recreate any that the
  * team has since renamed or deleted.
  */
-const BATCHES = [BATCH_1, BATCH_2];
+const BATCHES = [BATCH_1, BATCH_2, BATCH_3];
 
 /** Positions from OpenStreetMap. Distances are straight-line, as in the wizard. */
 const LANDMARKS: [string, AmenityType, number, number][] = [
@@ -43,6 +44,9 @@ const LANDMARKS: [string, AmenityType, number, number][] = [
   ['MP Shah Hospital', 'HOSPITAL', -1.263596, 36.812093],
   ['Aga Khan University Hospital', 'HOSPITAL', -1.261793, 36.823841],
   ['The Nairobi Hospital', 'HOSPITAL', -1.296712, 36.804414],
+  ['Kenyatta National Hospital', 'HOSPITAL', -1.300831, 36.807236],
+  ['Upper Hill School', 'SCHOOL', -1.299768, 36.817154],
+  ['Uhuru Park', 'PARK', -1.289947, 36.816721],
   ['Westlands Primary School', 'SCHOOL', -1.258868, 36.797609],
   ['Consolata School', 'SCHOOL', -1.267485, 36.804059],
   ['Kilimani Primary School', 'SCHOOL', -1.293023, 36.783321],
@@ -97,7 +101,7 @@ function submissionData(d: DraftListing, places: ReturnType<typeof nearby>) {
         priceFrom: s(u.priceFrom), priceTo: s(u.priceTo), available: '0', reserved: '0', sold: '0', photos: [],
       })),
       bedrooms: '', bathrooms: '', parking: d.parking ?? '', amenities: d.features, securityFeatures: [], utilities: [],
-      startingPrice: s(d.priceFrom), currency: 'KES', priceRange: '', paymentPlans: d.paymentPlans, mortgageOptions: '',
+      startingPrice: s(d.priceFrom), currency: d.currency ?? 'KES', priceRange: '', paymentPlans: d.paymentPlans, mortgageOptions: '',
       shortDescription: d.tagline, fullDescription: d.description,
     },
     media: { hasOwnMedia: false, uploads: {}, services: {} },
@@ -144,7 +148,7 @@ async function main() {
           developerName: d.contact.ownerName,
           addressLine: d.addressLine, neighborhood: d.neighborhood, city: 'Nairobi', county: 'Nairobi County',
           latitude: d.latitude, longitude: d.longitude,
-          priceFrom: d.priceFrom, priceTo: d.priceTo, currency: 'KES',
+          priceFrom: d.priceFrom, priceTo: d.priceTo, currency: d.currency ?? 'KES',
           tags: d.units.map((u) => u.name), features: d.features, unitFeatures: d.unitFeatures, areaDescription: d.areaDescription,
           completionDate: d.completion ? new Date(`${d.completion}-01T00:00:00.000Z`) : undefined,
           submissionData: submissionData(d, places),
