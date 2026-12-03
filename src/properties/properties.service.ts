@@ -89,6 +89,29 @@ function pruneUnitPriceDisplay(input: Record<string, string>) {
   return out;
 }
 
+/**
+ * "Active" only means published: one with its handover still ahead is selling
+ * off-plan, so asking for off-plan finds those too.
+ */
+function listedAs(status?: PropertyStatus): Prisma.PropertyWhereInput {
+  if (status === PropertyStatus.OFF_PLAN) {
+    return { OR: [{ status: PropertyStatus.OFF_PLAN }, { status: PropertyStatus.ACTIVE, completionDate: { gt: new Date() } }] };
+  }
+  if (status === PropertyStatus.ACTIVE || status === PropertyStatus.SOLD_OUT) return { status };
+  return { status: { in: [PropertyStatus.ACTIVE, PropertyStatus.OFF_PLAN] } };
+}
+
+/** Finished: the handover date has passed, or the owner said so and gave no date. */
+function readyToMoveIn(): Prisma.PropertyWhereInput {
+  return {
+    status: PropertyStatus.ACTIVE,
+    OR: [
+      { completionDate: { lte: new Date() } },
+      { completionDate: null, submissionData: { path: ['development', 'status'], equals: 'Completed' } },
+    ],
+  };
+}
+
 @Injectable()
 export class PropertiesService {
   private readonly logger = new Logger(PropertiesService.name);
@@ -238,15 +261,14 @@ export class PropertiesService {
     const rates = byPrice || ranged ? await this.fx.shillingRates() : null;
 
     const where: Prisma.PropertyWhereInput = {
-      // Public browse: only listed statuses, whatever the caller asks for.
-      status: query.status && ([PropertyStatus.ACTIVE, PropertyStatus.OFF_PLAN, PropertyStatus.SOLD_OUT] as PropertyStatus[]).includes(query.status)
-        ? query.status : PropertyStatus.ACTIVE,
       ...(query.category && { category: query.category }),
       ...(query.city && { city: { contains: query.city, mode: 'insensitive' } }),
       ...(query.neighborhood && { neighborhood: { contains: query.neighborhood, mode: 'insensitive' } }),
       ...(query.has3DTour === 'true' && { has3DTour: true }),
       ...(query.hasVRTour === 'true' && { hasVRTour: true }),
       AND: [
+        // Public browse: only listed statuses, whatever the caller asks for.
+        query.ready === 'true' ? readyToMoveIn() : listedAs(query.status),
         // priceFrom is the advertised entry price, so range filters compare against it
         ...(ranged && rates ? [priceRange(priceMin, priceMax, rates)] : []),
         // Match on the homes actually offered. Many developments list home
@@ -272,8 +294,12 @@ export class PropertiesService {
         : [{ isFeatured: 'desc' as const }, { createdAt: 'desc' as const }];
 
     const include = {
-      developer: { select: { companyName: true, logoUrl: true } },
+      developer: { select: { id: true, companyName: true, logoUrl: true } },
+      listedByAgent: { select: { id: true, kind: true, displayName: true, logoUrl: true, photoUrl: true } },
       managed: { select: PUBLIC_MANAGED_SELECT },
+      // What sizes there are: the home types, or else one of each size among the units.
+      unitTypes: { select: { bedrooms: true, bathrooms: true, sqm: true } },
+      units: { distinct: ['bedrooms'], select: { bedrooms: true, bathrooms: true, sqm: true } },
       // Open rent listings tell a card whether to say Renting as well as (or instead of) Selling.
       _count: {
         select: {
@@ -303,20 +329,23 @@ export class PropertiesService {
       : byPrice && rates ? orderByPrice(
         await this.prisma.property.findMany({ where, orderBy, select: { id: true, priceFrom: true, currency: true } }), byPrice, rates,
       ) : null;
+    // Working papers: large, and not for the public.
+    const omit = { submissionData: true, mandateDocUrl: true, reviewNotes: true, reviewedById: true } as const;
     const pageOf = ids?.slice(query.skip, query.skip + (query.limit ?? 20));
     const place = new Map(near?.order.map((o) => [o.id, o]));
 
     const [data, total] = await Promise.all([
       pageOf
-        ? this.prisma.property.findMany({ where: { id: { in: pageOf } }, include })
+        ? this.prisma.property.findMany({ where: { id: { in: pageOf } }, include, omit })
           .then((rows) => rows.sort((x, y) => pageOf.indexOf(x.id) - pageOf.indexOf(y.id)))
-        : this.prisma.property.findMany({ where, skip: query.skip, take: query.limit, orderBy, include }),
+        : this.prisma.property.findMany({ where, skip: query.skip, take: query.limit, orderBy, include, omit }),
       ids ? ids.length : this.prisma.property.count({ where }),
     ]);
 
     return {
-      data: data.map(({ managed, ...p }) => ({
+      data: data.map(({ managed, unitTypes, units, ...p }) => ({
         ...p,
+        homes: unitTypes.length ? unitTypes : units,
         developer: p.developer ?? (managed && !p.listedByAgentId
           ? { companyName: managed.ownerName, logoUrl: managed.logoUrl } : null),
         // A rough position says which ring a listing is in, never how far away it is.

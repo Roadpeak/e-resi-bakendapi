@@ -135,14 +135,29 @@ export class NeighborhoodsService {
         take,
         orderBy: [{ isFeatured: 'desc' }, { createdAt: 'desc' }],
         include: {
-          developer: { select: { companyName: true, logoUrl: true } },
+          developer: { select: { id: true, companyName: true, logoUrl: true } },
+          listedByAgent: { select: { id: true, kind: true, displayName: true, logoUrl: true, photoUrl: true } },
+          managed: { select: { ownerName: true, logoUrl: true } },
+          unitTypes: { select: { bedrooms: true, bathrooms: true, sqm: true } },
+          units: { distinct: ['bedrooms'], select: { bedrooms: true, bathrooms: true, sqm: true } },
           _count: { select: { units: true } },
           media: { orderBy: { order: 'asc' }, take: 8, select: { url: true, title: true } },
         },
+        // Working papers: large, and not for the public.
+        omit: { submissionData: true, mandateDocUrl: true, reviewNotes: true, reviewedById: true },
       }),
       this.prisma.property.count({ where }),
     ]);
-    return { data, meta: { total, page, limit: take, totalPages: Math.ceil(total / take) } };
+    return {
+      data: data.map(({ managed, unitTypes, units, ...p }) => ({
+        ...p,
+        // The area page sums up bedrooms from these.
+        unitTypes,
+        homes: unitTypes.length ? unitTypes : units,
+        developer: p.developer ?? (managed && !p.listedByAgentId ? { companyName: managed.ownerName, logoUrl: managed.logoUrl } : null),
+      })),
+      meta: { total, page, limit: take, totalPages: Math.ceil(total / take) },
+    };
   }
 
   // ─── Auto-detected amenities ──────────────────────────────────────────────

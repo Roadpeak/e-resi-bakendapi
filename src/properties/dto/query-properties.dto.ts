@@ -9,6 +9,11 @@ export class QueryPropertiesDto extends PaginationDto {
   @IsEnum(PropertyStatus)
   status?: PropertyStatus;
 
+  @ApiPropertyOptional({ example: 'true', description: 'Only finished homes, ready to move into' })
+  @IsOptional()
+  @IsBooleanString()
+  ready?: string;
+
   @ApiPropertyOptional({ enum: PropertyCategory })
   @IsOptional()
   @IsEnum(PropertyCategory)
