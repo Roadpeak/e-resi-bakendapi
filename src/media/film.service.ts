@@ -18,8 +18,12 @@ interface Probe { width: number; height: number; codec: string; audio: string | 
  * file is down. This makes a 1080p H.264 file that starts at once, a lighter
  * 720p copy for phones, and a still for the cover.
  *
- * The finished file is named <id>.web.mp4 and its phone copy <id>.web-720.mp4:
- * the site finds the second from the name of the first.
+ * Then two more, silent, for the scroll-through, where the visitor's scrolling
+ * moves the film. Those can stop on any moment: an ordinary film can only stop
+ * cleanly once every few seconds, which is what made scrolling judder.
+ *
+ * The finished file is named <id>.s.web.mp4 and the rest after it, which is how
+ * the site finds them: .web-720 (phones), .web-scroll and .web-scroll-720.
  */
 @Injectable()
 export class FilmService {
@@ -33,7 +37,7 @@ export class FilmService {
     return this.has;
   }
 
-  static isPrepared(url: string) { return /\.web\.mp4$/.test(url); }
+  static isPrepared(url: string) { return /\.s\.web\.mp4$/.test(url); }
 
   async prepare(url: string, report: Report): Promise<PreparedFilm> {
     if (!(await this.available())) throw new Error('Film processing is not set up on this server');
@@ -55,13 +59,18 @@ export class FilmService {
       const short = Math.min(info.width, info.height);
       // Already right for the web: only move the index to the front.
       const copy = info.codec === 'h264' && info.pixFmt === 'yuv420p' && short <= 1080 && rate < 7_000_000 && (!info.audio || info.audio === 'aac');
-      await this.encode(at('in'), at('full.mp4'), copy ? null : { short: 1080, portrait, crf: 22, max: 6000 }, info, (p) => report('Preparing the film for the web', 10 + p * 0.5));
-      await this.encode(at('in'), at('small.mp4'), { short: 720, portrait, crf: 25, max: 1800 }, info, (p) => report('Making the phone version', 60 + p * 0.3));
+      await this.encode(at('in'), at('full.mp4'), copy ? null : { short: 1080, portrait, crf: 22, max: 6000 }, info, (p) => report('Preparing the film for the web', 10 + p * 0.25));
+      await this.encode(at('in'), at('small.mp4'), { short: 720, portrait, crf: 25, max: 1800 }, info, (p) => report('Making the phone version', 35 + p * 0.15));
+      await this.encode(at('in'), at('scroll.mp4'), { short: 1080, portrait, crf: 26, max: 12000, scroll: true }, info, (p) => report('Making the scroll-through', 50 + p * 0.3));
+      await this.encode(at('in'), at('scroll-small.mp4'), { short: 720, portrait, crf: 29, max: 5000, scroll: true }, info, (p) => report('Making the scroll-through for phones', 80 + p * 0.12));
 
       report('Saving', 92);
       const base = this.storage.newName();
-      const full = await this.storage.uploadPath('tours', at('full.mp4'), `${base}.web.mp4`, 'video/mp4', `${base}.web.mp4`);
-      await this.storage.uploadPath('tours', at('small.mp4'), `${base}.web-720.mp4`, 'video/mp4', `${base}.web-720.mp4`);
+      const save = (file: string, ending: string) => this.storage.uploadPath('tours', at(file), `${base}${ending}`, 'video/mp4', `${base}${ending}`);
+      await save('small.mp4', '.s.web-720.mp4');
+      await save('scroll.mp4', '.s.web-scroll.mp4');
+      await save('scroll-small.mp4', '.s.web-scroll-720.mp4');
+      const full = await save('full.mp4', '.s.web.mp4');
       const cover = await this.storage.uploadPath('tours', at('cover.jpg'), 'cover.jpg', 'image/jpeg').catch((e) => {
         this.logger.warn(`Cover picture not saved: ${(e as Error).message}`);
         return null;
@@ -86,13 +95,16 @@ export class FilmService {
     };
   }
 
-  private encode(input: string, output: string, to: { short: number; portrait: boolean; crf: number; max: number } | null, info: Probe, progress: (percent: number) => void) {
-    const maps = ['-map', '0:v:0', '-map', '0:a:0?'];
+  private encode(input: string, output: string, to: { short: number; portrait: boolean; crf: number; max: number; scroll?: boolean } | null, info: Probe, progress: (percent: number) => void) {
+    const maps = to?.scroll ? ['-map', '0:v:0', '-an'] : ['-map', '0:v:0', '-map', '0:a:0?'];
     const how = to
       ? ['-vf', to.portrait ? `scale='min(${to.short},iw)':-2` : `scale=-2:'min(${to.short},ih)'`,
          '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-crf', String(to.crf),
-         '-maxrate', `${to.max}k`, '-bufsize', `${to.max * 2}k`, '-force_key_frames', 'expr:gte(t,n_forced*2)',
-         '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-threads', '2']
+         '-maxrate', `${to.max}k`, '-bufsize', `${to.max * 2}k`, 
+         ...(to.scroll
+           ? ['-tune', 'fastdecode', '-bf', '0', '-g', '4', '-keyint_min', '4', '-sc_threshold', '0', '-r', '30']
+           : ['-force_key_frames', 'expr:gte(t,n_forced*2)', '-c:a', 'aac', '-b:a', '128k', '-ac', '2']),
+         '-threads', '2']
       : ['-c', 'copy'];
     return this.ffmpeg(['-i', input, ...maps, ...how, '-map_metadata', '-1', '-movflags', '+faststart', output], (s) => {
       if (info.seconds) progress(Math.min(100, (s / info.seconds) * 100));
