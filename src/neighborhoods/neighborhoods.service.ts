@@ -1,5 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { distanceKm } from '../properties/near.util.js';
+import { companyKey } from '../users/public-developers.js';
 import { slugify } from '../rent-listings/slug.util.js';
 
 /** Statuses a visitor can actually browse — what "listed" means in a count. */
@@ -154,7 +156,7 @@ export class NeighborhoodsService {
         // The area page sums up bedrooms from these.
         unitTypes,
         homes: unitTypes.length ? unitTypes : units,
-        developer: p.developer ?? (managed && !p.listedByAgentId ? { companyName: managed.ownerName, logoUrl: managed.logoUrl } : null),
+        developer: p.developer ?? (managed && !p.listedByAgentId ? { id: companyKey(managed.ownerName), companyName: managed.ownerName, logoUrl: managed.logoUrl } : null),
       })),
       meta: { total, page, limit: take, totalPages: Math.ceil(total / take) },
     };
@@ -170,6 +172,9 @@ export class NeighborhoodsService {
    */
   private amenitiesCache = new Map<string, { at: number; data: unknown }>();
   private static readonly AMENITIES_TTL_MS = 6 * 60 * 60 * 1000;
+  /** After a failure, how long before the map service is asked again. */
+  private static readonly RETRY_MS = 15 * 60 * 1000;
+  private overpassDownUntil = 0;
 
   async getAmenities(slug: string) {
     const n = await this.prisma.neighborhood.findUnique({ where: { slug } });
@@ -182,6 +187,9 @@ export class NeighborhoodsService {
     if (cached && Date.now() - cached.at < NeighborhoodsService.AMENITIES_TTL_MS) {
       return cached.data;
     }
+
+    // Public and free, so often down. Do not make everyone wait to find out.
+    if (Date.now() < this.overpassDownUntil) return this.amenitiesFromListings(n.latitude, n.longitude);
 
     const around = `around:2500,${n.latitude},${n.longitude}`;
     const query = `[out:json][timeout:12];(
@@ -214,7 +222,7 @@ export class NeighborhoodsService {
           'User-Agent': 'e-resi.com area-guides (hello@e-resi.com)',
         },
         body: `data=${encodeURIComponent(query)}`,
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(8_000),
       });
       if (!res.ok) throw new Error(`overpass ${res.status}`);
       const json = (await res.json()) as { elements?: { tags?: Record<string, string> }[] };
@@ -235,10 +243,38 @@ export class NeighborhoodsService {
       this.amenitiesCache.set(slug, { at: Date.now(), data });
       return data;
     } catch {
-      // Overpass down or slow — the section simply shows nothing rather
-      // than failing the page. Not cached, so the next visit retries.
-      return { total: 0, categories: [], unavailable: true };
+      this.overpassDownUntil = Date.now() + NeighborhoodsService.RETRY_MS;
+      return this.amenitiesFromListings(n.latitude, n.longitude);
     }
+  }
+
+  /** The places near an area that its listings already name, for when the map service is down. */
+  private async amenitiesFromListings(lat: number, lng: number) {
+    const near = 0.03; // about 3 km, to narrow the search before measuring
+    const rows = await this.prisma.amenity.findMany({
+      where: {
+        latitude: { gte: lat - near, lte: lat + near }, longitude: { gte: lng - near, lte: lng + near },
+        property: { status: { in: [...PUBLIC_STATUSES] } },
+      },
+      select: { name: true, type: true, latitude: true, longitude: true },
+    });
+    const KINDS: { key: string; label: string; types: string[] }[] = [
+      { key: 'schools', label: 'Schools & universities', types: ['SCHOOL'] },
+      { key: 'health', label: 'Healthcare', types: ['HOSPITAL'] },
+      { key: 'shopping', label: 'Shopping', types: ['MALL', 'SUPERMARKET'] },
+      { key: 'dining', label: 'Restaurants & hotels', types: ['RESTAURANT', 'HOTEL'] },
+      { key: 'parks', label: 'Parks & fitness', types: ['PARK', 'GYM'] },
+      { key: 'banks', label: 'Banks & ATMs', types: ['BANK'] },
+      { key: 'transport', label: 'Transport', types: ['TRANSPORT', 'AIRPORT'] },
+    ];
+    const placed = rows.map((r) => ({ ...r, km: distanceKm(lat, lng, r.latitude!, r.longitude!) }))
+      .filter((r) => r.km <= 2.5).sort((a, b) => a.km - b.km);
+    const categories = KINDS.map(({ key, label, types }) => {
+      const names = [...new Set(placed.filter((r) => types.includes(r.type)).map((r) => r.name.trim()))];
+      return { key, label, count: names.length, names: names.slice(0, 6) };
+    }).filter((c) => c.count > 0);
+    // A short list of names, not everything there is, so no totals are claimed.
+    return { total: categories.reduce((sum, c) => sum + c.count, 0), categories, partial: true };
   }
 
   // ─── Admin CRUD ───────────────────────────────────────────────────────────

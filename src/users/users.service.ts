@@ -8,6 +8,7 @@ import { KybStatus, User, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StorageService } from '../media/storage.service.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
+import { companyKey, publicDevelopers } from './public-developers.js';
 import { PaginationDto, paginateMeta } from '../common/dto/pagination.dto.js';
 import type { SubmitOnboardingDto } from './dto/submit-onboarding.dto.js';
 import type { UpdateDeveloperProfileDto } from './dto/update-developer-profile.dto.js';
@@ -301,72 +302,45 @@ export class UsersService {
   }
 
   /**
-   * Same shape as getDeveloperProfileByUserId, but keyed by the profile's own
-   * id — the id the public directory (listPublicDevelopers) actually hands
-   * back, so the detail page does not need to know a userId at all.
+   * A developer's public page: by profile id, or by name for a company whose
+   * listings e-resi runs. Approved accounts keep their page with nothing live.
    */
-  async getPublicDeveloperProfile(profileId: string) {
-    const profile = await this.prisma.developerProfile.findUnique({
-      where: { id: profileId },
-      omit: UsersService.PRIVATE_PROFILE_FIELDS,
-      include: {
-        properties: {
-          where: { status: 'ACTIVE' },
-          select: {
-            id: true, slug: true, name: true, heroImageUrl: true, city: true,
-            neighborhood: true, priceFrom: true, priceTo: true, currency: true,
-            latitude: true, longitude: true, category: true,
-          },
-          orderBy: { createdAt: 'desc' },
-        },
-      },
-    });
-    // A developer whose KYB was rejected, or who has yet to be approved, is
-    // not something a buyer should be able to browse to directly.
-    if (!profile || profile.kybStatus !== 'APPROVED') {
-      throw new NotFoundException('Developer not found');
+  async getPublicDeveloperProfile(id: string) {
+    const all = await publicDevelopers(this.prisma);
+    const listed = all.find((d) => d.id === id);
+    const profileId = listed && !listed.verified ? null
+      // Their page's address from before they joined still finds them.
+      : listed?.id ?? all.find((d) => d.verified && companyKey(d.companyName) === id)?.id ?? id;
+    const profile = profileId && await this.prisma.developerProfile.findUnique({ where: { id: profileId }, omit: UsersService.PRIVATE_PROFILE_FIELDS });
+    if (profile) {
+      // Rejected or not yet checked: not something a buyer should be sent to.
+      if (profile.kybStatus !== 'APPROVED') throw new NotFoundException('Developer not found');
+      return { ...profile, verified: true, properties: all.find((d) => d.id === profile.id)?.properties ?? [] };
     }
-    return profile;
+    if (!listed) throw new NotFoundException('Developer not found');
+    return { ...listed, email: null, socials: null };
   }
 
-  /**
-   * Public directory — every KYB-approved developer with at least one live
-   * listing. Developers with zero active properties are excluded: a card
-   * whose Explore button leads to an empty grid is a dead end, not a listing.
-   */
-  async listPublicDevelopers(pagination: PaginationDto) {
-    const where = {
-      kybStatus: 'APPROVED' as const,
-      properties: { some: { status: 'ACTIVE' as const } },
-    };
-    const [data, total] = await Promise.all([
-      this.prisma.developerProfile.findMany({
-        where,
-        skip: pagination.skip,
-        take: pagination.limit ?? 20,
-        orderBy: { completedProjects: 'desc' },
-        select: {
-          id: true, companyName: true, logoUrl: true, location: true, updatedAt: true,
-          phone: true, whatsapp: true, establishedYear: true, completedProjects: true,
-          // The newest live development's hero doubles as the card's cover —
-          // a developer is best introduced by what they have actually built.
-          properties: {
-            where: { status: 'ACTIVE', heroImageUrl: { not: null } },
-            orderBy: { createdAt: 'desc' },
-            take: 1,
-            select: { heroImageUrl: true },
-          },
-          _count: { select: { properties: { where: { status: 'ACTIVE' } } } },
-        },
-      }),
-      this.prisma.developerProfile.count({ where }),
-    ]);
+  /** Public directory: every developer with something live. */
+  async listPublicDevelopers(pagination: PaginationDto, q?: string) {
+    const term = q?.trim().toLowerCase();
+    const all = (await publicDevelopers(this.prisma)).filter((d) => !term
+      || [d.companyName, d.location, ...d.properties.flatMap((p) => [p.name, p.neighborhood, p.city])].some((v) => v?.toLowerCase().includes(term)));
+    const limit = pagination.limit ?? 20;
+    const page = all.slice(pagination.skip, pagination.skip + limit);
+    const reels = new Map((await this.prisma.reel.groupBy({
+      by: ['developerId'], where: { status: 'PUBLISHED', developerId: { in: page.filter((d) => d.verified).map((d) => d.id) } }, _count: true,
+    })).map((r) => [r.developerId, r._count]));
     return {
-      data: data.map(({ properties, ...d }) => ({
+      data: page.map(({ properties, ...d }) => ({
         ...d,
-        coverImageUrl: properties[0]?.heroImageUrl ?? null,
+        photos: [...new Set(properties.map((p) => p.heroImageUrl).filter((u): u is string => !!u))].slice(0, 3),
+        coverImageUrl: properties.find((p) => p.heroImageUrl)?.heroImageUrl ?? null,
+        areas: [...new Set(properties.map((p) => p.neighborhood || p.city).filter(Boolean))],
+        reels: reels.get(d.id) ?? 0,
+        _count: { properties: properties.length },
       })),
-      meta: paginateMeta(total, pagination.page ?? 1, pagination.limit ?? 20),
+      meta: paginateMeta(all.length, pagination.page ?? 1, limit),
     };
   }
 }

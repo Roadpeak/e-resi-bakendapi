@@ -1,3 +1,4 @@
+import { IsOptional, IsString, MaxLength } from 'class-validator';
 import {
   Body,
   Controller,
@@ -19,6 +20,13 @@ import { PaginationDto } from '../common/dto/pagination.dto.js';
 import { SubmitOnboardingDto } from './dto/submit-onboarding.dto.js';
 import { UpdateDeveloperProfileDto } from './dto/update-developer-profile.dto.js';
 import { UsersService } from './users.service.js';
+
+class DeveloperSearchDto extends PaginationDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  q?: string;
+}
 
 @ApiTags('Users')
 @ApiBearerAuth()
@@ -109,16 +117,16 @@ export class UsersController {
   @Public()
   @Get('developers')
   @ApiOperation({
-    summary: 'Public: directory of KYB-approved developers with at least one live listing',
+    summary: 'Public: directory of developers with at least one live listing; `verified` marks checked accounts',
   })
-  listPublicDevelopers(@Query() pagination: PaginationDto) {
-    return this.usersService.listPublicDevelopers(pagination);
+  listPublicDevelopers(@Query() query: DeveloperSearchDto) {
+    return this.usersService.listPublicDevelopers(query, query.q);
   }
 
   @Public()
   @Get('developers/id/:profileId')
   @ApiOperation({
-    summary: 'Public: developer profile by profile id, with active properties',
+    summary: 'Public: developer page by profile id, or by company name for listings e-resi runs',
   })
   getPublicDeveloperProfile(@Param('profileId') profileId: string) {
     return this.usersService.getPublicDeveloperProfile(profileId);

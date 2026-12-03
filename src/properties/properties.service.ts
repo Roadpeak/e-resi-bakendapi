@@ -1,3 +1,4 @@
+import { byDeveloper, companyKey } from '../users/public-developers.js';
 import { publicType } from '../units/unit-type-counts.js';
 import { canManageProperty, ownerName } from './property-owner.js';
 import {
@@ -269,6 +270,7 @@ export class PropertiesService {
       AND: [
         // Public browse: only listed statuses, whatever the caller asks for.
         query.ready === 'true' ? readyToMoveIn() : listedAs(query.status),
+        ...(query.developer ? [await byDeveloper(this.prisma, query.developer)] : []),
         // priceFrom is the advertised entry price, so range filters compare against it
         ...(ranged && rates ? [priceRange(priceMin, priceMax, rates)] : []),
         // Match on the homes actually offered. Many developments list home
@@ -347,7 +349,7 @@ export class PropertiesService {
         ...p,
         homes: unitTypes.length ? unitTypes : units,
         developer: p.developer ?? (managed && !p.listedByAgentId
-          ? { companyName: managed.ownerName, logoUrl: managed.logoUrl } : null),
+          ? { id: companyKey(managed.ownerName), companyName: managed.ownerName, logoUrl: managed.logoUrl } : null),
         // A rough position says which ring a listing is in, never how far away it is.
         ...(near && at?.exact && { distanceKm: place.get(p.id)?.km ?? null }),
         ...(near && !at?.exact && { distanceRing: Number.isFinite(place.get(p.id)?.ring) ? place.get(p.id)?.ring : null }),
