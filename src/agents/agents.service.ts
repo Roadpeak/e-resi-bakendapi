@@ -330,6 +330,8 @@ export class AgentsService {
           { displayName: { contains: filters.q, mode: 'insensitive' as const } },
           { location: { contains: filters.q, mode: 'insensitive' as const } },
           { bio: { contains: filters.q, mode: 'insensitive' as const } },
+          // Lists only match whole entries, so try it as typed and as a place name.
+          { serviceAreas: { hasSome: [filters.q, filters.q.toLowerCase().replace(/(^|[\s-])\S/g, (c) => c.toUpperCase())] } },
         ],
       }),
     };
@@ -355,10 +357,64 @@ export class AgentsService {
       }),
       this.prisma.agentProfile.count({ where }),
     ]);
+    const showcase = await this.showcaseFor(data.map((a) => a.id));
+    // Where the record is equal, agents with something to look at come first.
+    const posted = (id: string) => { const s = showcase.get(id); return s && s.forSale + s.forRent + s.reels > 0 ? 1 : 0; };
+    data.sort((a, b) => b.dealsCompleted - a.dealsCompleted || b.ratingAverage - a.ratingAverage || b.ratingCount - a.ratingCount || posted(b.id) - posted(a.id));
     return {
-      data: data.map((a) => ({ ...a, badges: badgesFor(a) })),
+      data: data.map((a) => ({ ...a, badges: badgesFor(a), showcase: showcase.get(a.id) })),
       meta: paginateMeta(total, pagination.page ?? 1, pagination.limit ?? 20),
     };
+  }
+
+  /**
+   * What each agent has up right now, for their directory card: how many homes
+   * and reels, and a few pictures. Counts follow the same rules as the lists on
+   * their own page, so the two never disagree.
+   */
+  private async showcaseFor(agentIds: string[]) {
+    const live = { status: { in: ['ACTIVE' as const, 'OFF_PLAN' as const] } };
+    const [own, assigned, rentals, reels] = await Promise.all([
+      this.prisma.property.findMany({
+        where: { listedByAgentId: { in: agentIds }, ...live },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, heroImageUrl: true, listedByAgentId: true },
+      }),
+      this.prisma.propertyAssignment.findMany({
+        where: { isActive: true, partnership: { agentId: { in: agentIds }, status: 'ACTIVE' }, property: live },
+        orderBy: { assignedAt: 'desc' },
+        select: { kind: true, partnership: { select: { agentId: true } }, property: { select: { id: true, heroImageUrl: true } } },
+      }),
+      this.prisma.rentListing.findMany({
+        where: { managingAgentId: { in: agentIds }, status: 'AVAILABLE' },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, heroImageUrl: true, managingAgentId: true },
+      }),
+      this.prisma.reel.findMany({
+        where: { agentId: { in: agentIds }, status: 'PUBLISHED' },
+        orderBy: { createdAt: 'desc' },
+        select: { agentId: true, videoUrl: true, thumbnailUrl: true, trimStartSec: true },
+      }),
+    ]);
+    return new Map(agentIds.map((id) => {
+      const homes = new Map<string, { rent: boolean; photo: string | null }>();
+      const add = (homeId: string, rent: boolean, photo: string | null) => {
+        const key = `${homeId}:${rent}`;
+        if (!homes.has(key)) homes.set(key, { rent, photo });
+      };
+      for (const p of own) if (p.listedByAgentId === id) add(p.id, false, p.heroImageUrl);
+      for (const a of assigned) if (a.partnership.agentId === id) add(a.property.id, a.kind === 'RENT', a.property.heroImageUrl);
+      for (const r of rentals) if (r.managingAgentId === id) add(r.id, true, r.heroImageUrl);
+      const all = [...homes.values()];
+      const mine = reels.filter((r) => r.agentId === id);
+      return [id, {
+        forSale: all.filter((h) => !h.rent).length,
+        forRent: all.filter((h) => h.rent).length,
+        reels: mine.length,
+        photos: [...new Set(all.map((h) => h.photo).filter((u): u is string => !!u))].slice(0, 3),
+        clips: mine.slice(0, 3).map(({ videoUrl, thumbnailUrl, trimStartSec }) => ({ videoUrl, thumbnailUrl, trimStartSec })),
+      }] as const;
+    }));
   }
 
   async getPublic(id: string) {
