@@ -18,9 +18,10 @@ import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { Public } from '../common/decorators/public.decorator.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
 import { AddMediaDto } from './dto/add-media.dto.js';
+import { FinishPartsDto, OptimiseModelDto, StartPartsDto, TicketDto } from './dto/parts.dto.js';
 import { PresignUploadDto } from './dto/presign-upload.dto.js';
 import { MediaService } from './media.service.js';
-import type { UploadFolder } from './storage.service.js';
+import { PART_BYTES, type UploadFolder } from './storage.service.js';
 
 @ApiTags('Media')
 @Controller('media')
@@ -42,6 +43,64 @@ export class MediaController {
   })
   getPresignedUrl(@Body() dto: PresignUploadDto) {
     return this.service.getPresignedUrl(dto);
+  }
+
+  // ─── Large files, in parts ─────────────────────────────────────────────────
+
+  @Post('parts')
+  @ApiBearerAuth()
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @ApiOperation({ summary: 'Start uploading a large file in parts' })
+  startParts(@CurrentUser() user: { id: string }, @Body() dto: StartPartsDto) {
+    return this.service.startParts(user.id, dto);
+  }
+
+  @Post('parts/put')
+  @ApiBearerAuth()
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: PART_BYTES + 1 } }))
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Send one part. Safe to send again if the connection dropped.' })
+  putPart(
+    @CurrentUser() user: { id: string },
+    @Body('ticket') ticket: string,
+    @Body('part') part: string,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    return this.service.putPart(user.id, String(ticket ?? ''), Number(part), file?.buffer);
+  }
+
+  @Post('parts/finish')
+  @ApiBearerAuth()
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @ApiOperation({ summary: 'Put the parts together. Returns the stored file’s URL.' })
+  finishParts(@CurrentUser() user: { id: string }, @Body() dto: FinishPartsDto) {
+    return this.service.finishParts(user.id, dto);
+  }
+
+  @Post('parts/abort')
+  @ApiBearerAuth()
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @ApiOperation({ summary: 'Give up on an upload and discard what was sent' })
+  abortParts(@CurrentUser() user: { id: string }, @Body() dto: TicketDto) {
+    return this.service.abortParts(user.id, dto.ticket);
+  }
+
+  // ─── Conversions ───────────────────────────────────────────────────────────
+
+  @Post('optimise-model')
+  @ApiBearerAuth()
+  @Roles(UserRole.ADMIN)
+  @ApiOperation({ summary: 'Admin: make a smaller copy of a stored .glb. Returns a job to follow.' })
+  optimiseModel(@CurrentUser() user: { id: string }, @Body() dto: OptimiseModelDto) {
+    return this.service.optimiseModel(user.id, dto.url);
+  }
+
+  @Get('jobs/:id')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'How a conversion you started is going' })
+  job(@Param('id') id: string, @CurrentUser() user: { id: string; role: string }) {
+    return this.service.job(id, user);
   }
 
   // ─── Server-side upload ────────────────────────────────────────────────────

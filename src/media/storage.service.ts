@@ -1,11 +1,18 @@
 import { BadRequestException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { v2 as cloudinary, type UploadApiResponse } from 'cloudinary';
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  AbortMultipartUploadCommand, CompleteMultipartUploadCommand, CreateMultipartUploadCommand, DeleteObjectCommand,
+  GetObjectCommand, PutObjectCommand, S3Client, UploadPartCommand,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { randomBytes } from 'crypto';
-import { mkdir, writeFile, unlink } from 'fs/promises';
+import { createReadStream, createWriteStream } from 'fs';
+import { copyFile, mkdir, readFile, rm, stat, unlink, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
 import { extname, join } from 'path';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 
 /**
  * Cloudinary's plain upload_stream rejects anything over 100MB. Switching a
@@ -22,6 +29,19 @@ export type UploadFolder = 'properties' | 'rentals' | 'avatars' | 'logos' | 'doc
  * browser, compression, trimming and poster frames.
  */
 const CLOUDINARY_ONLY: readonly UploadFolder[] = ['reels'];
+
+/** One piece of an upload sent in parts. Storage needs at least 5 MB for all but the last. */
+export const PART_BYTES = 8 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 3 * 1024 * 1024 * 1024;
+
+/**
+ * What may be stored this way. Never anything a browser would run as a page:
+ * the site serves these files from its own address.
+ */
+const PART_TYPES: Record<string, string> = {
+  '.glb': 'model/gltf-binary', '.mp4': 'video/mp4', '.m4v': 'video/x-m4v', '.mov': 'video/quicktime',
+  '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.pdf': 'application/pdf',
+};
 
 type CloudinaryResourceType = 'image' | 'video' | 'raw';
 
@@ -99,6 +119,10 @@ export class StorageService {
           region,
           endpoint: config.get<string>('SPACES_ENDPOINT', `https://${region}.digitaloceanspaces.com`),
           forcePathStyle: false,
+          // Newer SDKs add an AWS-only checksum to every upload, which Spaces does
+          // not accept on files sent as a stream or in parts.
+          requestChecksumCalculation: 'WHEN_REQUIRED',
+          responseChecksumValidation: 'WHEN_REQUIRED',
           credentials: { accessKeyId: accessKey, secretAccessKey: secretKey },
         })
       : null;
@@ -344,6 +368,160 @@ export class StorageService {
     return { url: `${base}/uploads/${folder}/${id}${ext}`, key: `local:${rel}`, sizeBytes: buffer.byteLength };
   }
 
+  // ─── Uploads sent in parts ─────────────────────────────────────────────────
+
+  /**
+   * Whether a file should be sent here in parts.
+   *
+   * Cloudflare refuses any single request over 100 MB, so a film sent whole was
+   * cut off however patient everyone was. In parts it has no such limit, a
+   * dropped connection costs one part instead of the whole film, and no part of
+   * it is ever held in memory in one piece.
+   */
+  takesParts(folder: UploadFolder, mimeType: string) {
+    return (this.spacesEnabled || this.localMode)
+      && this.resourceTypeFor(mimeType) !== 'image' && !CLOUDINARY_ONLY.includes(folder);
+  }
+
+  /** A fresh, unguessable name with no extension. */
+  newName() { return randomBytes(12).toString('hex'); }
+
+  async startParts(folder: UploadFolder, originalName: string): Promise<{ key: string; uploadId: string }> {
+    const ext = extname(originalName).toLowerCase();
+    const type = PART_TYPES[ext];
+    if (!type) throw new BadRequestException(`Files ending in "${ext || 'nothing'}" can’t be uploaded here. Use .glb for models and .mp4 or .mov for films.`);
+    if (this.localMode) {
+      const uploadId = this.newName();
+      await mkdir(join(tmpdir(), 'eresi-parts', uploadId), { recursive: true });
+      return { key: `${folder}/${this.newName()}${ext}`, uploadId };
+    }
+    const key = `${this.baseFolder}/${folder}/${this.newName()}${ext}`;
+    const res = await this.s3!.send(new CreateMultipartUploadCommand({
+      Bucket: this.spacesBucket, Key: key, ContentType: type, ACL: 'public-read',
+      CacheControl: 'public, max-age=31536000, immutable',
+    }));
+    if (!res.UploadId) throw new InternalServerErrorException('Storage did not accept the upload. Please try again.');
+    return { key, uploadId: res.UploadId };
+  }
+
+  /** Stores one part and returns the tag storage needs to put them back together. */
+  async putPart(key: string, uploadId: string, part: number, body: Buffer): Promise<string> {
+    if (this.localMode) {
+      await writeFile(join(tmpdir(), 'eresi-parts', uploadId, String(part)), body);
+      return String(part);
+    }
+    const res = await this.s3!.send(new UploadPartCommand({
+      Bucket: this.spacesBucket, Key: key, UploadId: uploadId, PartNumber: part, Body: body,
+    }));
+    return res.ETag ?? '';
+  }
+
+  async finishParts(key: string, uploadId: string, parts: { part: number; etag: string }[]): Promise<{ url: string; key: string }> {
+    const ordered = [...parts].sort((a, b) => a.part - b.part);
+    if (this.localMode) {
+      const dir = join(tmpdir(), 'eresi-parts', uploadId);
+      const target = join(process.cwd(), 'uploads', key);
+      await mkdir(join(target, '..'), { recursive: true });
+      for (const [i, p] of ordered.entries()) {
+        await pipeline(createReadStream(join(dir, String(p.part))), createWriteStream(target, { flags: i ? 'a' : 'w' }));
+      }
+      await rm(dir, { recursive: true, force: true });
+      return { url: this.localUrl(key), key: `local:${key}` };
+    }
+    await this.s3!.send(new CompleteMultipartUploadCommand({
+      Bucket: this.spacesBucket, Key: key, UploadId: uploadId,
+      MultipartUpload: { Parts: ordered.map((p) => ({ PartNumber: p.part, ETag: p.etag })) },
+    }));
+    return { url: `${this.spacesBase}/${key}`, key: `spaces:${key}` };
+  }
+
+  async abortParts(key: string, uploadId: string) {
+    if (this.localMode) return void await rm(join(tmpdir(), 'eresi-parts', uploadId), { recursive: true, force: true });
+    await this.s3!.send(new AbortMultipartUploadCommand({ Bucket: this.spacesBucket, Key: key, UploadId: uploadId }))
+      .catch((err) => this.logger.warn(`Abort failed: ${key}`, err as Error));
+  }
+
+  private localUrl(rel: string) {
+    return `${this.config.get<string>('API_PUBLIC_URL', 'http://localhost:4000')}/uploads/${rel}`;
+  }
+
+  // ─── Files already stored ──────────────────────────────────────────────────
+
+  /** The local file behind one of our own sandbox URLs, or null. */
+  private localPath(url: string): string | null {
+    const rel = this.localMode && url.startsWith(this.localUrl('')) ? url.slice(this.localUrl('').length) : null;
+    return rel && !rel.includes('..') ? join(process.cwd(), 'uploads', rel) : null;
+  }
+
+  /** True only for files in our own stores. Anything else must never be fetched by the server. */
+  isOurs(url: string): boolean {
+    if (this.localPath(url)) return true;
+    try {
+      const u = new URL(url);
+      if (u.protocol !== 'https:') return false;
+      if (u.hostname === 'res.cloudinary.com') return !!this.cloudName && u.pathname.startsWith(`/${this.cloudName}/`);
+      return url.startsWith(`${this.spacesBase}/${this.baseFolder}/`)
+        || (!!this.spacesBucket && u.hostname.startsWith(`${this.spacesBucket}.`) && u.hostname.endsWith('.digitaloceanspaces.com')
+          && u.pathname.startsWith(`/${this.baseFolder}/`) && !u.pathname.includes('/private/'));
+    } catch {
+      return false;
+    }
+  }
+
+  /** Save one of our stored files to disk, without holding it in memory. */
+  async downloadTo(url: string, path: string): Promise<void> {
+    if (!this.isOurs(url)) throw new BadRequestException('That file is not in e-resi storage. Upload it first.');
+    const local = this.localPath(url);
+    if (local) return copyFile(local, path);
+    const key = this.keyFromUrl(url);
+    if (key?.startsWith('spaces:') && this.s3) {
+      const res = await this.s3.send(new GetObjectCommand({ Bucket: this.spacesBucket, Key: key.slice(7) }));
+      return pipeline(res.Body as Readable, createWriteStream(path));
+    }
+    const res = await fetch(url, { redirect: 'error' });
+    if (!res.ok || !res.body) throw new InternalServerErrorException(`Could not read the stored file (${res.status})`);
+    await pipeline(Readable.fromWeb(res.body as never), createWriteStream(path));
+  }
+
+  /** The first `bytes` of a stored file. */
+  async readStart(url: string, bytes: number): Promise<Buffer> {
+    if (!this.isOurs(url)) throw new BadRequestException('That file is not in e-resi storage. Upload it first.');
+    const local = this.localPath(url);
+    if (local) {
+      const chunks: Buffer[] = [];
+      for await (const c of createReadStream(local, { end: bytes - 1 })) chunks.push(c as Buffer);
+      return Buffer.concat(chunks);
+    }
+    const key = this.keyFromUrl(url);
+    if (key?.startsWith('spaces:') && this.s3) {
+      const res = await this.s3.send(new GetObjectCommand({ Bucket: this.spacesBucket, Key: key.slice(7), Range: `bytes=0-${bytes - 1}` }));
+      return Buffer.from(await res.Body!.transformToByteArray());
+    }
+    const res = await fetch(url, { redirect: 'error', headers: { Range: `bytes=0-${bytes - 1}` } });
+    return Buffer.from(await res.arrayBuffer()).subarray(0, bytes);
+  }
+
+  /** Store a file from disk. `name` fixes its stored name; otherwise one is made up. */
+  async uploadPath(folder: UploadFolder, path: string, originalName: string, mimeType: string, name?: string): Promise<{ url: string; sizeBytes: number }> {
+    if (this.resourceTypeFor(mimeType) === 'image' && !this.localMode) {
+      return this.upload(folder, originalName, await readFile(path), mimeType);
+    }
+    const file = name ?? `${this.newName()}${extname(originalName).toLowerCase()}`;
+    const { size } = await stat(path);
+    if (this.localMode) {
+      await mkdir(join(process.cwd(), 'uploads', folder), { recursive: true });
+      await copyFile(path, join(process.cwd(), 'uploads', folder, file));
+      return { url: this.localUrl(`${folder}/${file}`), sizeBytes: size };
+    }
+    if (!this.spacesEnabled) return this.upload(folder, originalName, await readFile(path), mimeType);
+    const key = `${this.baseFolder}/${folder}/${file}`;
+    await this.s3!.send(new PutObjectCommand({
+      Bucket: this.spacesBucket, Key: key, Body: createReadStream(path), ContentLength: size, ContentType: mimeType,
+      ACL: 'public-read', CacheControl: 'public, max-age=31536000, immutable',
+    }));
+    return { url: `${this.spacesBase}/${key}`, sizeBytes: size };
+  }
+
   async delete(key: string): Promise<void> {
     if (key.startsWith('local:')) {
       await unlink(join(process.cwd(), 'uploads', key.slice(6))).catch(() => {});
@@ -407,8 +585,13 @@ export class StorageService {
     resourceType: CloudinaryResourceType;
     /** False in sandbox: the caller must post to the API instead. */
     direct: boolean;
+    /** Set when the file should be sent to us in parts of this many bytes. */
+    partBytes?: number;
   }> {
     const resourceType = this.resourceTypeFor(mimeType);
+    if (this.takesParts(folder, mimeType) && PART_TYPES[extname(_originalName).toLowerCase()]) {
+      return { uploadUrl: '', key: '', fileUrl: '', fields: null, resourceType, direct: false, partBytes: PART_BYTES };
+    }
 
     /**
      * Non-images go through the API when Spaces is in play.

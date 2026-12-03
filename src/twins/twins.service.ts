@@ -2,15 +2,18 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
-  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { StorageService } from '../media/storage.service.js';
 import { summariseGlb, GlbError, type GlbSummary } from './glb.js';
+import { JobsService } from '../media/jobs.service.js';
+import { ModelOptimiserService } from '../media/model-optimiser.service.js';
+import { syncTourFlags } from '../tours/tour-flags.js';
 import { PanoramaService } from './panorama/panorama.service.js';
 import type {
+  PublishMeshDto,
   UpsertTwinDto,
   CreateWaypointDto,
   UpdateWaypointDto,
@@ -25,18 +28,18 @@ import type {
  * makes one usable.
  */
 
-/** Above this a phone on mobile data struggles. Warned, not blocked. */
+/** Above this a phone struggles. Said, not refused. */
 const TRIANGLE_BUDGET = 400_000;
 const SIZE_BUDGET_BYTES = 25 * 1024 * 1024;
 
 @Injectable()
 export class TwinsService {
-  private readonly logger = new Logger(TwinsService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly panorama: PanoramaService,
+    private readonly jobs: JobsService,
+    private readonly models: ModelOptimiserService,
   ) {}
 
   /**
@@ -64,127 +67,95 @@ export class TwinsService {
   }
 
   /**
-   * Upload a .glb and attach it to a property.
+   * Attach an uploaded .glb to a property.
    *
-   * The file is parsed before it is stored: a mislabelled or corrupt model
-   * would otherwise only reveal itself as an empty viewer on a buyer's phone,
-   * long after whoever produced it could act on the problem.
+   * The file is already in storage, sent in parts. Its header is read first, so
+   * a mislabelled or corrupt model is refused at once, while whoever exported it
+   * can still do something about it. The rest is a background job: the model is
+   * made smaller, given a quick preview, and only then shown to visitors.
    */
-  async uploadMesh(
-    slug: string,
-    role: UserRole,
-    file: { originalname: string; buffer: Buffer; mimetype: string },
-    opts: { kind?: 'mesh' | 'proxy'; twinId?: string; label?: string; twinKind?: string } = {},
-  ) {
-    const kind = opts.kind ?? 'mesh';
-    if (role !== UserRole.ADMIN) {
-      throw new ForbiddenException('Only e-resi staff can publish a 3D model');
-    }
-
-    const property = await this.prisma.property.findUnique({
-      where: { slug },
-      select: { id: true, name: true },
-    });
+  async publishMesh(slug: string, user: { id: string; role: UserRole }, dto: PublishMeshDto) {
+    this.assertAdmin(user.role);
+    const property = await this.prisma.property.findUnique({ where: { slug }, select: { id: true } });
     if (!property) throw new NotFoundException('Property not found');
+    if (dto.twinId) await this.requireTwin(dto.twinId, slug);
 
-    let summary: GlbSummary;
-    try {
-      summary = summariseGlb(file.buffer);
-    } catch (err) {
-      // The parser's messages say what to do about it, so they are surfaced
-      // rather than replaced with something generic.
-      throw new BadRequestException(
-        err instanceof GlbError ? err.message : 'That file could not be read as a glTF binary.',
-      );
-    }
-
-    /**
-     * Refuse an oversized model before spending the upload.
-     *
-     * A .glb is stored as a raw file, and raw files are capped far lower than
-     * images or video — 10 MB on Cloudinary's free tier. Sending 45 MB up to
-     * be rejected wastes the developer's bandwidth and returns an error from
-     * storage rather than one that says what to do, so the check happens here
-     * where the numbers and the remedy are both known.
-     */
-    const limitMb = Number(process.env.RAW_UPLOAD_LIMIT_MB ?? 10);
-    const sizeMb = summary.bytes / 1048576;
-
-    if (limitMb > 0 && sizeMb > limitMb) {
-      throw new BadRequestException(
-        `That model is ${sizeMb.toFixed(1)} MB, over the ${limitMb} MB limit for 3D files. `
-        + (summary.compression === 'none'
-          ? 'It is uncompressed — Draco or Meshopt usually cuts geometry by 70–90%'
-          : 'Decimate the mesh')
-        + (summary.ktx2 ? '' : ' and bake textures to KTX2')
-        + `, or raise the storage plan's raw file cap.`,
-      );
-    }
-
-    const { url } = await this.storage.upload(
-      'tours',
-      file.originalname,
-      file.buffer,
-      file.mimetype,
-    );
-
-    /**
-     * Replacing a named model, or adding another to the property.
-     *
-     * A twinId means "this capture again, re-exported"; its absence means a
-     * new thing has been captured — the amenity deck, a show unit — and gets
-     * its own record so a visitor can choose between them.
-     */
-    const existingCount = await this.prisma.digitalTwin.count({
-      where: { propertyId: property.id },
-    });
-
-    const twin = opts.twinId
-      ? await this.prisma.digitalTwin.update({
-          where: { id: opts.twinId },
-          data: kind === 'proxy'
-            ? { proxyUrl: url }
-            : { meshUrl: url, triangles: summary.triangles, fileSizeBytes: summary.bytes },
-          include: { waypoints: { orderBy: { order: 'asc' } }, tags: true },
-        })
-      : await this.prisma.digitalTwin.create({
+    const summary = await this.summarise(dto.url);
+    const job = this.jobs.start(user.id, `twin:${property.id}:${dto.url}`, async (report) => {
+      const made = await this.models.optimise(dto.url, report);
+      report('Publishing', 98);
+      const data = {
+        meshUrl: made.url, proxyUrl: made.previewUrl, triangles: made.triangles, fileSizeBytes: made.bytes,
+      };
+      let twinId = dto.twinId;
+      if (twinId) {
+        // The 360° views were taken inside the old model.
+        await this.prisma.$transaction([
+          this.prisma.digitalTwin.update({ where: { id: twinId }, data }),
+          this.prisma.twinWaypoint.updateMany({ where: { twinId }, data: { panoramaUrl: null, panoramaAt: null } }),
+        ]);
+      } else {
+        const count = await this.prisma.digitalTwin.count({ where: { propertyId: property.id } });
+        twinId = (await this.prisma.digitalTwin.create({
           data: {
-            propertyId: property.id,
-            label: opts.label?.trim() || 'Full building',
-            kind: (opts.twinKind as never) ?? 'BUILDING',
+            propertyId: property.id, label: dto.label?.trim() || 'Full building', kind: (dto.twinKind as never) ?? 'BUILDING',
             // The first model uploaded is the one the viewer opens on.
-            isPrimary: existingCount === 0,
-            order: existingCount,
-            // A proxy alone is not a model, so it stands in until a full one
-            // is uploaded against this record.
-            ...(kind === 'proxy' ? { meshUrl: url, proxyUrl: url } : { meshUrl: url }),
-            triangles: summary.triangles,
-            fileSizeBytes: summary.bytes,
+            isPrimary: count === 0, order: count, ...data,
           },
-          include: { waypoints: { orderBy: { order: 'asc' } }, tags: true },
-        });
-
-    /**
-     * The flags now mean something: a property claims these tours because it
-     * has a model, not because someone ticked a box.
-     *
-     * Both, because one model is both tours — the same geometry viewed on a
-     * monitor or walked in a headset. Setting only has3DTour left the VR page
-     * working but unadvertised: no badge on the listing, no link from the 3D
-     * viewer, reachable only by typing the URL.
-     */
-    await this.prisma.property.update({
-      where: { id: property.id },
-      data: { has3DTour: true, hasVRTour: true },
+        })).id;
+      }
+      await syncTourFlags(this.prisma, property.id);
+      return { twinId, bytes: made.bytes, bytesBefore: made.bytesBefore, triangles: made.triangles, warnings: warningsFor(made) };
     });
-
-    return { twin, summary, warnings: warningsFor(summary) };
+    return { jobId: job.id, summary };
   }
 
-  async update(twinId: string, role: UserRole, dto: UpsertTwinDto) {
-    if (role !== UserRole.ADMIN) throw new ForbiddenException('Admin only');
+  /** Make a model that is already published load faster. Nothing moves, so stops, tags and views stay right. */
+  async shrink(slug: string, twinId: string, user: { id: string; role: UserRole }) {
+    this.assertAdmin(user.role);
+    const twin = await this.requireTwin(twinId, slug);
+    const job = this.jobs.start(user.id, `shrink:${twin.id}`, async (report) => {
+      const made = await this.models.optimise(twin.meshUrl, report);
+      await this.prisma.digitalTwin.update({
+        where: { id: twin.id },
+        data: { meshUrl: made.url, proxyUrl: made.previewUrl ?? twin.proxyUrl, triangles: made.triangles, fileSizeBytes: made.bytes },
+      });
+      return { twinId: twin.id, bytes: made.bytes, bytesBefore: made.bytesBefore, triangles: made.triangles, warnings: warningsFor(made) };
+    });
+    return { jobId: job.id };
+  }
 
-    const twin = await this.requireTwin(twinId);
+  /** Read what a stored .glb contains from its header alone. */
+  private async summarise(url: string): Promise<GlbSummary> {
+    try {
+      const head = await this.storage.readStart(url, 20);
+      const json = head.byteLength >= 20 && head.readUInt32LE(0) === 0x46546c67 ? head.readUInt32LE(12) : 0;
+      if (json > 64 * 1024 * 1024) throw new GlbError('That glTF binary is malformed.');
+      const summary = summariseGlb(json ? await this.storage.readStart(url, 20 + json) : head);
+      if (!summary.meshes) throw new GlbError('That model is empty: there are no shapes in it.');
+      // The header states the whole file's length; only the start was read.
+      return { ...summary, bytes: head.readUInt32LE(8) };
+    } catch (err) {
+      // The parser's messages say what to do about it, so they are passed on.
+      if (err instanceof GlbError) throw new BadRequestException(err.message);
+      throw err;
+    }
+  }
+
+  async update(slug: string, twinId: string, role: UserRole, dto: UpsertTwinDto) {
+    this.assertAdmin(role);
+    const twin = await this.requireTwin(twinId, slug);
+    const rescaled = dto.scale !== undefined && dto.scale !== twin.scale;
+    if (rescaled) {
+      // Stops and tags sit in the scaled model, so they move with it.
+      const by = dto.scale! / twin.scale;
+      const where = { twinId: twin.id };
+      const m = (k: string) => ({ [k]: { multiply: by } });
+      await this.prisma.$transaction([
+        this.prisma.twinWaypoint.updateMany({ where, data: { ...m('posX'), ...m('posY'), ...m('posZ'), ...m('lookX'), ...m('lookY'), ...m('lookZ') } }),
+        this.prisma.twinTag.updateMany({ where, data: { ...m('posX'), ...m('posY'), ...m('posZ') } }),
+      ]);
+    }
 
     // Only one model opens by default, so promoting one demotes the rest.
     if (dto.isPrimary) {
@@ -215,7 +186,7 @@ export class TwinsService {
   }
 
   async remove(twinId: string, role: UserRole) {
-    if (role !== UserRole.ADMIN) throw new ForbiddenException('Admin only');
+    this.assertAdmin(role);
 
     const twin = await this.requireTwin(twinId);
     await this.prisma.digitalTwin.delete({ where: { id: twin.id } });
@@ -234,32 +205,14 @@ export class TwinsService {
       });
     }
 
-    /**
-     * Nothing left to tour, so stop claiming there is.
-     *
-     * The older scene-based tours are counted before clearing either flag: a
-     * property can hold both a model and legacy 360° stills, and deleting the
-     * model must not un-advertise a panorama tour that still works.
-     */
-    if (!left.length) {
-      const [scenes3D, scenesVR] = await Promise.all([
-        this.prisma.tourScene3D.count({ where: { section: { propertyId: twin.propertyId } } }),
-        this.prisma.tourSceneVR.count({ where: { propertyId: twin.propertyId } }),
-      ]);
-
-      await this.prisma.property.update({
-        where: { id: twin.propertyId },
-        data: { has3DTour: scenes3D > 0, hasVRTour: scenesVR > 0 },
-      });
-    }
-
+    await syncTourFlags(this.prisma, twin.propertyId);
     return { message: 'Model removed' };
   }
 
   // ─── Waypoints ─────────────────────────────────────────────────────────────
 
   async addWaypoint(twinId: string, role: UserRole, dto: CreateWaypointDto) {
-    if (role !== UserRole.ADMIN) throw new ForbiddenException('Admin only');
+    this.assertAdmin(role);
 
     const twin = await this.requireTwin(twinId);
     const count = await this.prisma.twinWaypoint.count({ where: { twinId: twin.id } });
@@ -296,7 +249,7 @@ export class TwinsService {
    * so changing the look direction costs nothing to re-render.
    */
   async updateWaypoint(id: string, role: UserRole, dto: UpdateWaypointDto) {
-    if (role !== UserRole.ADMIN) throw new ForbiddenException('Admin only');
+    this.assertAdmin(role);
 
     const existing = await this.prisma.twinWaypoint.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Waypoint not found');
@@ -323,7 +276,7 @@ export class TwinsService {
    * tour in an order nobody chose.
    */
   async reorderWaypoints(twinId: string, role: UserRole, ids: string[]) {
-    if (role !== UserRole.ADMIN) throw new ForbiddenException('Admin only');
+    this.assertAdmin(role);
 
     const twin = await this.requireTwin(twinId);
     const owned = await this.prisma.twinWaypoint.findMany({
@@ -352,7 +305,7 @@ export class TwinsService {
   }
 
   async removeWaypoint(id: string, role: UserRole) {
-    if (role !== UserRole.ADMIN) throw new ForbiddenException('Admin only');
+    this.assertAdmin(role);
     await this.prisma.twinWaypoint.delete({ where: { id } }).catch(() => {
       throw new NotFoundException('Waypoint not found');
     });
@@ -360,74 +313,47 @@ export class TwinsService {
   }
 
   /**
-   * Render a 360° image from every waypoint on this twin.
+   * Take a 360° view from every stop.
    *
-   * Triggered rather than automatic, and for the whole set at once. A bake is
-   * around twenty-five seconds a viewpoint and needs a browser, so doing it
-   * inside addWaypoint would hold a request open for the length of it and pay
-   * the browser launch again for every stop — while an author is still moving
-   * waypoints around and will only invalidate it. One call after the stops are
-   * placed is both the cheaper shape and the one that matches how the work is
-   * actually done.
+   * Around twenty-five seconds a stop, so it runs as a job. It used to hold the
+   * request open, and past about three stops Cloudflare closed it: the page said
+   * it had failed while the server carried on and finished.
    *
-   * `stale` re-bakes only what changed, which is the common case: one waypoint
-   * nudged, not the tour rebuilt.
+   * `stale` takes only the missing ones, the common case: one stop moved.
    */
-  async bakePanoramas(twinId: string, role: UserRole, opts: { stale?: boolean } = {}) {
-    if (role !== UserRole.ADMIN) throw new ForbiddenException('Admin only');
+  async bakePanoramas(slug: string, twinId: string, user: { id: string; role: UserRole }, opts: { stale?: boolean } = {}) {
+    this.assertAdmin(user.role);
+    const twin = await this.requireTwin(twinId, slug);
+    if (!this.panorama.available()) throw new BadRequestException('360° views can’t be made on this server: it has no browser installed');
 
-    const twin = await this.requireTwin(twinId);
-    if (!twin.meshUrl) throw new BadRequestException('This twin has no model to render from');
+    const stops = await this.prisma.twinWaypoint.findMany({ where: { twinId: twin.id }, orderBy: { order: 'asc' } });
+    if (!stops.length) throw new BadRequestException('Place at least one stop first');
+    const todo = opts.stale ? stops.filter((w) => !w.panoramaUrl) : stops;
+    if (!todo.length) return { jobId: null, message: 'Every stop already has its 360° view' };
 
-    if (!this.panorama.available()) {
-      // Not an error: a deployment without Chrome still serves the live-model
-      // walkthrough, and saying so is more useful than a 500.
-      throw new BadRequestException(
-        'Panorama rendering is unavailable on this server — no browser engine is installed',
-      );
-    }
-
-    const waypoints = await this.prisma.twinWaypoint.findMany({
-      where: { twinId: twin.id },
-      orderBy: { order: 'asc' },
-    });
-    if (!waypoints.length) throw new BadRequestException('Place at least one stop first');
-
-    const todo = opts.stale ? waypoints.filter((w) => !w.panoramaUrl) : waypoints;
-    if (!todo.length) return { baked: 0, total: waypoints.length, message: 'Every stop is already rendered' };
-
-    // meshUrl is already absolute — storage returns a fetchable URL from both
-    // the Cloudinary and the local-disk path — so the headless browser can pull
-    // it directly.
-    const baked = await this.panorama.bake(
-      twin.meshUrl,
-      todo.map((w) => ({ id: w.id, posX: w.posX, posY: w.posY, posZ: w.posZ })),
-    );
-
-    await Promise.all(
-      baked.map((p) =>
-        this.prisma.twinWaypoint.update({
-          where: { id: p.waypointId },
+    const job = this.jobs.start(user.id, `bake:${twin.id}`, async (report) => {
+      report('Opening the model', 2);
+      let made = 0;
+      await this.panorama.bake(twin.meshUrl, twin.scale, todo, async (p) => {
+        made += 1;
+        // Saved as each is made, and only if the stop has not moved meanwhile.
+        const from = todo.find((w) => w.id === p.waypointId)!;
+        await this.prisma.twinWaypoint.updateMany({
+          where: { id: p.waypointId, posX: from.posX, posY: from.posY, posZ: from.posZ },
           data: { panoramaUrl: p.url, panoramaAt: new Date() },
-        }),
-      ),
-    );
-
-    this.logger.log(`Baked ${baked.length}/${todo.length} panoramas for twin ${twin.id}`);
-    return {
-      baked: baked.length,
-      total: waypoints.length,
-      message:
-        baked.length === todo.length
-          ? `Rendered ${baked.length} ${baked.length === 1 ? 'view' : 'views'}`
-          : `Rendered ${baked.length} of ${todo.length} — check the server log`,
-    };
+        });
+        report(`${made} of ${todo.length} views made`, (made / todo.length) * 100);
+      });
+      if (!made) throw new Error('No views could be made from this model');
+      return { baked: made, total: todo.length };
+    });
+    return { jobId: job.id, message: null };
   }
 
   // ─── Tags ──────────────────────────────────────────────────────────────────
 
   async addTag(twinId: string, role: UserRole, dto: CreateTagDto) {
-    if (role !== UserRole.ADMIN) throw new ForbiddenException('Admin only');
+    this.assertAdmin(role);
 
     const twin = await this.requireTwin(twinId);
     return this.prisma.twinTag.create({
@@ -444,47 +370,28 @@ export class TwinsService {
   }
 
   async removeTag(id: string, role: UserRole) {
-    if (role !== UserRole.ADMIN) throw new ForbiddenException('Admin only');
+    this.assertAdmin(role);
     await this.prisma.twinTag.delete({ where: { id } }).catch(() => {
       throw new NotFoundException('Tag not found');
     });
     return { message: 'Tag removed' };
   }
 
-  private async requireTwin(twinId: string) {
-    const twin = await this.prisma.digitalTwin.findUnique({ where: { id: twinId } });
+  private assertAdmin(role: UserRole) {
+    if (role !== UserRole.ADMIN) throw new ForbiddenException('Only e-resi staff can change a 3D tour');
+  }
+
+  private async requireTwin(twinId: string, slug?: string) {
+    const twin = await this.prisma.digitalTwin.findFirst({ where: { id: twinId, ...(slug && { property: { slug } }) } });
     if (!twin) throw new NotFoundException('That 3D model could not be found');
     return twin;
   }
 }
 
-/**
- * What is wrong with a model that will still load.
- *
- * Warnings rather than rejections: a heavy model is a judgement call about the
- * audience, and blocking one would stop a legitimate upload the day someone
- * needs it. The numbers are stated so the call is informed.
- */
-function warningsFor(s: GlbSummary): string[] {
+/** What is still heavy about a model after it has been made smaller. Said, not refused. */
+function warningsFor(m: { triangles: number; bytes: number }): string[] {
   const out: string[] = [];
-
-  if (s.triangles > TRIANGLE_BUDGET) {
-    out.push(
-      `${s.triangles.toLocaleString()} triangles is above the ${TRIANGLE_BUDGET.toLocaleString()} `
-      + 'target — decimate before publishing, or expect this to stutter on a phone.',
-    );
-  }
-  if (s.bytes > SIZE_BUDGET_BYTES) {
-    out.push(
-      `${(s.bytes / 1048576).toFixed(1)} MB is above the 25 MB ceiling for mobile data.`,
-    );
-  }
-  if (s.compression === 'none') {
-    out.push('Geometry is uncompressed — Draco or Meshopt typically cuts this by 70–90%.');
-  }
-  if (s.textures > 0 && !s.ktx2) {
-    out.push('Textures are not KTX2, so they decompress to full size in GPU memory.');
-  }
-
+  if (m.triangles > TRIANGLE_BUDGET * 1.1) out.push(`It still has ${m.triangles.toLocaleString()} triangles, so it may stutter on a phone or in a headset.`);
+  if (m.bytes > SIZE_BUDGET_BYTES) out.push(`It is still ${(m.bytes / 1048576).toFixed(0)} MB, a long wait on mobile data. Export it with fewer or smaller pictures.`);
   return out;
 }

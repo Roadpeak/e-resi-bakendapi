@@ -57,13 +57,16 @@ WORKDIR /app
 # back to boxes for every glyph, and any model carrying text in a texture
 # atlas or a label bakes as tofu.
 #
+# ffmpeg prepares uploaded films for the web (FilmService). Chromium already
+# brings most of its libraries, so it adds little.
+#
 # This costs roughly 300MB on the image, carried by every replica for what is
 # an occasional admin request. Accepted deliberately: the alternative is a
 # second image and a queue, which is more infrastructure than the bake earns
 # until it runs often enough to need one.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       tini openssl ca-certificates \
-      chromium fonts-liberation fonts-noto-color-emoji \
+      chromium fonts-liberation fonts-noto-color-emoji ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system app && useradd --system --gid app --uid 1001 app
 

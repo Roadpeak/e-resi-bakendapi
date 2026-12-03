@@ -83,13 +83,13 @@ export class PanoramaService {
    */
   async bake(
     meshUrl: string,
+    scale: number,
     waypoints: Array<{ id: string; posX: number; posY: number; posZ: number }>,
-    opts: { width?: number } = {},
-  ): Promise<BakedPanorama[]> {
+    onBaked: (p: BakedPanorama) => Promise<void>,
+  ): Promise<void> {
     const chrome = this.chromePath();
-    if (!chrome || !waypoints.length) return [];
-
-    const width = opts.width ?? 4096;
+    if (!chrome) throw new Error('No browser is installed to take the views with');
+    const width = 4096;
     let server: Server | null = null;
     let browser: ChildProcess | null = null;
     let profileDir: string | null = null;
@@ -108,12 +108,7 @@ export class PanoramaService {
       const { browser: b, wsUrl } = await this.launchChrome(chrome, profileDir);
       browser = b;
 
-      return await this.renderAll(wsUrl, `http://127.0.0.1:${port}/renderer.html`, meshUrl, waypoints, width);
-    } catch (err) {
-      // A failed bake is not a failed upload. The model is already stored and
-      // the live-model walkthrough still works; panoramas are an enhancement.
-      this.logger.warn(`Panorama bake failed: ${err instanceof Error ? err.message : err}`);
-      return [];
+      await this.renderAll(wsUrl, `http://127.0.0.1:${port}/renderer.html`, meshUrl, scale, waypoints, width, onBaked);
     } finally {
       browser?.kill();
       server?.close();
@@ -177,11 +172,13 @@ export class PanoramaService {
       '--no-sandbox',
       '--disable-dev-shm-usage',
       '--hide-scrollbars',
+      // Nothing that could stop at a prompt or go looking for updates.
+      '--no-first-run', '--use-mock-keychain', '--password-store=basic', '--disable-background-networking',
       'about:blank',
     ]);
 
     const wsUrl = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('Chrome did not report a debugging port')), 20_000);
+      const timer = setTimeout(() => reject(new Error('Chrome did not report a debugging port')), 60_000);
       browser.stderr?.on('data', (chunk: Buffer) => {
         const match = /ws:\/\/[^\s]+/.exec(chunk.toString());
         if (match) {
@@ -203,16 +200,18 @@ export class PanoramaService {
     wsUrl: string,
     pageUrl: string,
     meshUrl: string,
+    scale: number,
     waypoints: Array<{ id: string; posX: number; posY: number; posZ: number }>,
     width: number,
-  ): Promise<BakedPanorama[]> {
+    onBaked: (p: BakedPanorama) => Promise<void>,
+  ): Promise<void> {
     const session = await CdpSession.attach(wsUrl);
 
     try {
       await session.navigate(pageUrl);
       await session.waitFor('window.__ready === true', 30_000);
       const loaded = await session.evaluate<{ meshes: number; lights: number; unlit: number }>(
-        `window.loadModel(${JSON.stringify(meshUrl)})`,
+        `window.loadModel(${JSON.stringify(meshUrl)}, ${Number(scale) || 1})`,
         120_000,
       );
       // Worth saying out loud: an unlit model carries its lighting in its
@@ -223,7 +222,6 @@ export class PanoramaService {
           (loaded?.unlit ? `, ${loaded.unlit} unlit (lighting baked into textures)` : ''),
       );
 
-      const out: BakedPanorama[] = [];
       for (const w of waypoints) {
         const dataUrl = await session.evaluate<string>(
           `window.bake(${w.posX}, ${w.posY}, ${w.posZ}, ${width})`,
@@ -233,10 +231,9 @@ export class PanoramaService {
 
         const buffer = Buffer.from(dataUrl.split(',')[1], 'base64');
         const stored = await this.storage.upload('tours', `pano-${w.id}.jpg`, buffer, 'image/jpeg');
-        out.push({ waypointId: w.id, url: stored.url, sizeBytes: stored.sizeBytes });
+        await onBaked({ waypointId: w.id, url: stored.url, sizeBytes: stored.sizeBytes });
         this.logger.log(`Baked panorama for waypoint ${w.id} (${Math.round(buffer.length / 1024)} KB)`);
       }
-      return out;
     } finally {
       await session.close();
     }

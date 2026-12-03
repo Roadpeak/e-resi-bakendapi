@@ -2,13 +2,23 @@ import { canManageProperty, PRIVATE_DEVELOPER, PRIVATE_AGENT } from '../properti
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { FilmService } from '../media/film.service.js';
+import { JobsService } from '../media/jobs.service.js';
+import { StorageService } from '../media/storage.service.js';
+import { syncTourFlags } from './tour-flags.js';
+import type { UpdateCinematicSceneDto, UpdateVRSceneDto } from './dto/update-scene.dto.js';
 import type { CreateCinematicSceneDto } from './dto/create-cinematic-scene.dto.js';
 import type { CreateFloorPlanDto } from './dto/create-floor-plan.dto.js';
 import type { CreateTourSceneDto, CreateTourSectionDto } from './dto/create-tour-section.dto.js';
 
 @Injectable()
 export class ToursService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: StorageService,
+    private readonly jobs: JobsService,
+    private readonly films: FilmService,
+  ) {}
 
   private async assertOwner(propertySlug: string, userId: string, userRole: UserRole) {
     const property = await this.prisma.property.findUnique({
@@ -34,13 +44,12 @@ export class ToursService {
         category: dto.category,
         videoUrl: dto.videoUrl,
         thumbnailUrl: dto.thumbnailUrl,
-        order: dto.order ?? 0,
+        order: dto.order ?? (await this.prisma.cinematicScene.count({ where: { propertyId: property.id } })),
       },
     });
-    if (!property.hasCinematicTour) {
-      await this.prisma.property.update({ where: { id: property.id }, data: { hasCinematicTour: true } });
-    }
-    return scene;
+    await syncTourFlags(this.prisma, property.id);
+    const { jobId } = await this.prepareFilm(slug, scene.id, userId, userRole);
+    return { ...scene, jobId };
   }
 
   async listCinematicScenes(slug: string) {
@@ -48,29 +57,47 @@ export class ToursService {
     if (!property) throw new NotFoundException('Property not found');
     return this.prisma.cinematicScene.findMany({
       where: { propertyId: property.id },
-      orderBy: { order: 'asc' },
+      orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
     });
   }
 
+  /** Rename a film, change its cover or where it belongs. */
+  async updateCinematicScene(slug: string, id: string, userId: string, userRole: UserRole, dto: UpdateCinematicSceneDto) {
+    const property = await this.assertOwner(slug, userId, userRole);
+    const { count } = await this.prisma.cinematicScene.updateMany({ where: { id, propertyId: property.id }, data: dto });
+    if (!count) throw new NotFoundException('That film is no longer there');
+    return this.prisma.cinematicScene.findUnique({ where: { id } });
+  }
+
+  async reorderCinematic(slug: string, userId: string, userRole: UserRole, ids: string[]) {
+    const property = await this.assertOwner(slug, userId, userRole);
+    await this.prisma.$transaction(ids.map((id, order) =>
+      this.prisma.cinematicScene.updateMany({ where: { id, propertyId: property.id }, data: { order } })));
+    return { message: 'Order saved' };
+  }
+
   /**
-   * Recompute the has*Tour flags from the scenes that actually exist.
-   * Adding a scene flips a flag on; without this, deleting the last scene
-   * would leave the flag stranded and the public tour page would 404 or crash.
+   * Make a film play anywhere, and swap it in when it is ready.
+   *
+   * The upload stays visible meanwhile. Films that are not in our storage, and
+   * servers without the tools, keep the file exactly as it was uploaded.
    */
-  private async syncTourFlags(propertyId: string) {
-    const [cinematic, sections3D, vr] = await Promise.all([
-      this.prisma.cinematicScene.count({ where: { propertyId } }),
-      this.prisma.tourScene3D.count({ where: { section: { propertyId } } }),
-      this.prisma.tourSceneVR.count({ where: { propertyId } }),
-    ]);
-    await this.prisma.property.update({
-      where: { id: propertyId },
-      data: {
-        hasCinematicTour: cinematic > 0,
-        has3DTour: sections3D > 0,
-        hasVRTour: vr > 0,
-      },
+  async prepareFilm(slug: string, id: string, userId: string, userRole: UserRole) {
+    const property = await this.assertOwner(slug, userId, userRole);
+    const scene = await this.prisma.cinematicScene.findFirst({ where: { id, propertyId: property.id } });
+    if (!scene) throw new NotFoundException('That film is no longer there');
+    if (FilmService.isPrepared(scene.videoUrl)) return { jobId: null };
+    if (!this.storage.isOurs(scene.videoUrl) || !(await this.films.available())) return { jobId: null };
+    const job = this.jobs.start(userId, `film:${scene.id}`, async (report) => {
+      const made = await this.films.prepare(scene.videoUrl, report);
+      // Only if it is still the same film: someone may have replaced or removed it.
+      await this.prisma.cinematicScene.updateMany({
+        where: { id: scene.id, videoUrl: scene.videoUrl },
+        data: { videoUrl: made.videoUrl, ...(!scene.thumbnailUrl && made.thumbnailUrl && { thumbnailUrl: made.thumbnailUrl }) },
+      });
+      return made;
     });
+    return { jobId: job.id };
   }
 
   async removeCinematicScene(id: string, userId: string, userRole: UserRole) {
@@ -83,7 +110,7 @@ export class ToursService {
       throw new ForbiddenException('Access denied');
     }
     await this.prisma.cinematicScene.delete({ where: { id } });
-    await this.syncTourFlags(scene.propertyId);
+    await syncTourFlags(this.prisma, scene.propertyId);
     return { message: 'Scene deleted' };
   }
 
@@ -94,9 +121,6 @@ export class ToursService {
     const section = await this.prisma.tourSection3D.create({
       data: { propertyId: property.id, label: dto.label, order: dto.order ?? 0 },
     });
-    if (!property.has3DTour) {
-      await this.prisma.property.update({ where: { id: property.id }, data: { has3DTour: true } });
-    }
     return section;
   }
 
@@ -109,7 +133,7 @@ export class ToursService {
     if (!canManageProperty(section.property, userId, userRole)) {
       throw new ForbiddenException('Access denied');
     }
-    return this.prisma.tourScene3D.create({
+    const scene = await this.prisma.tourScene3D.create({
       data: {
         sectionId,
         label: dto.label,
@@ -121,6 +145,8 @@ export class ToursService {
         order: dto.order ?? 0,
       },
     });
+    await syncTourFlags(this.prisma, section.propertyId);
+    return scene;
   }
 
   async list3DTour(slug: string) {
@@ -143,7 +169,7 @@ export class ToursService {
       throw new ForbiddenException('Access denied');
     }
     await this.prisma.tourSection3D.delete({ where: { id } });
-    await this.syncTourFlags(section.propertyId);
+    await syncTourFlags(this.prisma, section.propertyId);
     return { message: 'Section and its scenes deleted' };
   }
 
@@ -158,7 +184,7 @@ export class ToursService {
       throw new ForbiddenException('Access denied');
     }
     await this.prisma.tourScene3D.delete({ where: { id } });
-    await this.syncTourFlags(scene.section.propertyId);
+    await syncTourFlags(this.prisma, scene.section.propertyId);
     return { message: 'Scene deleted' };
   }
 
@@ -175,13 +201,25 @@ export class ToursService {
         videoUrl: dto.videoUrl,
         thumbnailUrl: dto.thumbnailUrl,
         cameraPreset: dto.cameraPreset ?? 'INTERIOR',
-        order: dto.order ?? 0,
+        order: dto.order ?? (await this.prisma.tourSceneVR.count({ where: { propertyId: property.id } })),
       },
     });
-    if (!property.hasVRTour) {
-      await this.prisma.property.update({ where: { id: property.id }, data: { hasVRTour: true } });
-    }
+    await syncTourFlags(this.prisma, property.id);
     return scene;
+  }
+
+  async updateVRScene(slug: string, id: string, userId: string, userRole: UserRole, dto: UpdateVRSceneDto) {
+    const property = await this.assertOwner(slug, userId, userRole);
+    const { count } = await this.prisma.tourSceneVR.updateMany({ where: { id, propertyId: property.id }, data: dto });
+    if (!count) throw new NotFoundException('That view is no longer there');
+    return this.prisma.tourSceneVR.findUnique({ where: { id } });
+  }
+
+  async reorderVR(slug: string, userId: string, userRole: UserRole, ids: string[]) {
+    const property = await this.assertOwner(slug, userId, userRole);
+    await this.prisma.$transaction(ids.map((id, order) =>
+      this.prisma.tourSceneVR.updateMany({ where: { id, propertyId: property.id }, data: { order } })));
+    return { message: 'Order saved' };
   }
 
   async listVRTour(slug: string) {
@@ -189,7 +227,7 @@ export class ToursService {
     if (!property) throw new NotFoundException('Property not found');
     return this.prisma.tourSceneVR.findMany({
       where: { propertyId: property.id },
-      orderBy: { order: 'asc' },
+      orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
     });
   }
 
@@ -203,7 +241,7 @@ export class ToursService {
       throw new ForbiddenException('Access denied');
     }
     await this.prisma.tourSceneVR.delete({ where: { id } });
-    await this.syncTourFlags(scene.propertyId);
+    await syncTourFlags(this.prisma, scene.propertyId);
     return { message: 'VR scene deleted' };
   }
 

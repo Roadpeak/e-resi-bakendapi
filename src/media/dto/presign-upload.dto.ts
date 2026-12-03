@@ -3,7 +3,7 @@ import { IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 
 const ALLOWED_MIME_TYPES = [
   'image/jpeg', 'image/png', 'image/webp', 'image/avif',
-  'video/mp4', 'video/webm', 'video/quicktime',
+  'video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'video/x-matroska',
   'application/pdf',
   // Digital twins. Browsers rarely know glTF by name — most report a .glb as
   // octet-stream — so both are accepted and the server checks the file's own

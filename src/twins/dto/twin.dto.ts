@@ -4,6 +4,23 @@ import {
   IsOptional, IsString, MaxLength, Min,
 } from 'class-validator';
 
+export class PublishMeshDto {
+  @ApiProperty({ description: 'Where the .glb was stored by /media/parts' })
+  @IsString() @IsNotEmpty() @MaxLength(1000)
+  url: string;
+
+  @ApiPropertyOptional({ description: 'Replace this model instead of adding another' })
+  @IsOptional() @IsString() @MaxLength(60)
+  twinId?: string;
+
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(80)
+  label?: string;
+
+  @ApiPropertyOptional({ enum: ['BUILDING', 'UNIT', 'AMENITY', 'ROOM'] })
+  @IsOptional() @IsIn(['BUILDING', 'UNIT', 'AMENITY', 'ROOM'])
+  twinKind?: string;
+}
+
 export class UpsertTwinDto {
   @ApiPropertyOptional({ example: '2 Bed Show Unit' })
   @IsOptional()

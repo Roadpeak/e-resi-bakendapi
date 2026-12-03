@@ -1,8 +1,13 @@
 import { canManageProperty, ownerUserId, PRIVATE_DEVELOPER, PRIVATE_AGENT } from '../properties/property-owner.js';
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { createHmac, timingSafeEqual } from 'crypto';
 import { MediaType, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { StorageService, UploadFolder } from './storage.service.js';
+import { PART_BYTES, StorageService, UploadFolder } from './storage.service.js';
+import { JobsService } from './jobs.service.js';
+import { ModelOptimiserService } from './model-optimiser.service.js';
+import type { FinishPartsDto, StartPartsDto } from './dto/parts.dto.js';
 import type { AddMediaDto } from './dto/add-media.dto.js';
 import type { PresignUploadDto } from './dto/presign-upload.dto.js';
 
@@ -11,7 +16,69 @@ export class MediaService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
+    private readonly config: ConfigService,
+    private readonly jobs: JobsService,
+    private readonly models: ModelOptimiserService,
   ) {}
+
+  // ─── Uploads in parts ──────────────────────────────────────────────────────
+
+  /**
+   * A ticket names the upload and who started it, signed, so nothing has to be
+   * remembered here and nobody can add to or finish someone else's upload.
+   */
+  private sign(body: string) {
+    return createHmac('sha256', this.config.getOrThrow<string>('JWT_SECRET')).update(`upload-parts:${body}`).digest('base64url');
+  }
+
+  private ticket(t: { key: string; uploadId: string; user: string; size: number }) {
+    const body = Buffer.from(JSON.stringify(t)).toString('base64url');
+    return `${body}.${this.sign(body)}`;
+  }
+
+  private openTicket(ticket: string, userId: string) {
+    const [body = '', sig = ''] = ticket.split('.');
+    const want = Buffer.from(this.sign(body));
+    const got = Buffer.from(sig);
+    if (want.length !== got.length || !timingSafeEqual(want, got)) throw new ForbiddenException('That upload is not yours');
+    const t = JSON.parse(Buffer.from(body, 'base64url').toString()) as { key: string; uploadId: string; user: string; size: number };
+    if (t.user !== userId) throw new ForbiddenException('That upload is not yours');
+    return t;
+  }
+
+  async startParts(userId: string, dto: StartPartsDto) {
+    const up = await this.storage.startParts((dto.folder ?? 'tours') as UploadFolder, dto.fileName);
+    return { ticket: this.ticket({ ...up, user: userId, size: dto.size }), partBytes: PART_BYTES };
+  }
+
+  async putPart(userId: string, ticket: string, part: number, body?: Buffer) {
+    const t = this.openTicket(ticket, userId);
+    if (!body?.length) throw new BadRequestException('That part was empty');
+    if (!Number.isInteger(part) || part < 1 || part > Math.ceil(t.size / PART_BYTES)) throw new BadRequestException('That part is not part of this file');
+    return { part, etag: await this.storage.putPart(t.key, t.uploadId, part, body) };
+  }
+
+  async finishParts(userId: string, dto: FinishPartsDto) {
+    const t = this.openTicket(dto.ticket, userId);
+    if (new Set(dto.parts.map((p) => p.part)).size !== Math.ceil(t.size / PART_BYTES)) throw new BadRequestException('Some of the file is missing. Please upload it again.');
+    return { ...(await this.storage.finishParts(t.key, t.uploadId, dto.parts)), sizeBytes: t.size };
+  }
+
+  async abortParts(userId: string, ticket: string) {
+    const t = this.openTicket(ticket, userId);
+    await this.storage.abortParts(t.key, t.uploadId);
+    return { message: 'Upload cancelled' };
+  }
+
+  // ─── Making a model load quickly ───────────────────────────────────────────
+
+  optimiseModel(userId: string, url: string) {
+    if (!this.storage.isOurs(url)) throw new BadRequestException('That model is not in e-resi storage. Upload it first.');
+    const job = this.jobs.start(userId, `model:${url}`, (report) => this.models.optimise(url, report));
+    return { jobId: job.id };
+  }
+
+  job(id: string, user: { id: string; role: string }) { return this.jobs.get(id, user); }
 
   // ─── Presigned upload URL ──────────────────────────────────────────────────
 

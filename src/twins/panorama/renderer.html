@@ -31,16 +31,19 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
 renderer.setPixelRatio(1);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 1;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
+// Daylight beyond the windows. Left black, every window looked out on nothing.
+scene.background = new THREE.Color('#cfdce6');
 
 /**
  * Lighting the bake.
@@ -52,36 +55,27 @@ const scene = new THREE.Scene();
  * pixels, not lights. Nothing below touches such a model, and that is correct:
  * the bake should reproduce what the artist lit, not relight it.
  *
- * A conventionally-lit model needs something, and indoors a directional key is
- * the wrong instrument — it arrives from one outdoor direction and leaves the
- * wall behind it black however bright it is. RoomEnvironment is an enclosing
- * box of emitters, so every surface receives something whichever way it faces.
- * It is kept dim on purpose: enough to lift unlit faces off pure black, not
- * enough to flatten the contrast the model's own lights create.
+ * A conventionally-lit model gets the viewer's own lighting, so that going from a
+ * view to walking does not change the room.
  */
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.45;
-scene.add(new THREE.AmbientLight(0xffffff, 0.25));
-
-/**
- * Punch up the model's own lights.
- *
- * glTF stores light intensity in candela, and exporters vary by orders of
- * magnitude in what they write for what looked right in the authoring tool.
- * A single multiplier applied to whatever the file carries preserves the
- * lighting design while lifting an interior that exported dark.
- */
-const LIGHT_GAIN = 2.4;
+scene.environmentIntensity = 0.75;
+// The same lights as the live viewer (web: components/tour/BuildingScene.tsx).
+scene.add(new THREE.HemisphereLight('#ffffff', '#b9b3a8', 0.7));
+const sun = new THREE.DirectionalLight('#ffffff', 1.3);
+sun.position.set(6, 12, 8);
+scene.add(sun);
 
 let model = null;
 
 /** Load the model once; every viewpoint renders from the same scene. */
-window.loadModel = async (url) => {
+window.loadModel = async (url, scale = 1) => {
   const draco = new DRACOLoader();
   draco.setDecoderPath('./draco/');
   const loader = new GLTFLoader();
   loader.setDRACOLoader(draco);
+  loader.setMeshoptDecoder(MeshoptDecoder);
 
   const gltf = await loader.loadAsync(url);
   model = gltf.scene;
@@ -94,11 +88,12 @@ window.loadModel = async (url) => {
    * would put every panorama somewhere else in the building. This is the one
    * place the two must agree exactly.
    */
+  model.scale.setScalar(scale);
   const box = new THREE.Box3().setFromObject(model);
   const centre = box.getCenter(new THREE.Vector3());
   model.position.set(-centre.x, -box.min.y, -centre.z);
 
-  // The model's own lights, lifted.
+  // The model's own lights are left as they are, as in the viewer.
   //
   // Shadow casting is deliberately left off. Six cube faces per waypoint, each
   // re-rendering the depth map for every light in the scene, is more than
@@ -109,7 +104,6 @@ window.loadModel = async (url) => {
   let meshes = 0;
   model.traverse((node) => {
     if (node.isLight) {
-      node.intensity *= LIGHT_GAIN;
       lights += 1;
     }
     if (node.isMesh) {
@@ -137,6 +131,8 @@ window.bake = async (x, y, z, width) => {
   const cubeTarget = new THREE.WebGLCubeRenderTarget(size, {
     generateMipmaps: true,
     minFilter: THREE.LinearMipmapLinearFilter,
+    // The cube holds raw light, which needs more steps than a picture does.
+    type: THREE.HalfFloatType,
   });
   const cubeCam = new THREE.CubeCamera(0.05, 400, cubeTarget);
   cubeCam.position.set(x, y, z);
@@ -168,6 +164,10 @@ window.bake = async (x, y, z, width) => {
           cos(lat) * cos(lon)
         );
         gl_FragColor = textureCube(map, dir);
+        // Raw light to picture, exactly as the live viewer does it. Without these
+        // the views came out much darker than the rooms they show.
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });

@@ -1,9 +1,8 @@
 import {
   Body, Controller, Delete, Get, Param, Patch, Post,
-  Query, UploadedFile, UseInterceptors,
+  Query,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
-import { ApiBearerAuth, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { Public } from '../common/decorators/public.decorator.js';
@@ -11,6 +10,7 @@ import { Roles } from '../common/decorators/roles.decorator.js';
 import {
   CreateTagDto,
   CreateWaypointDto,
+  PublishMeshDto,
   UpdateWaypointDto,
   UpsertTwinDto,
 } from './dto/twin.dto.js';
@@ -28,35 +28,20 @@ export class TwinsController {
     return this.service.list(slug);
   }
 
-  /**
-   * Buffered through the API rather than presigned direct to storage, because
-   * the file has to be parsed before it is accepted — a corrupt or mislabelled
-   * model that reaches storage is one a buyer discovers as an empty viewer.
-   * The 300 MB ceiling is a working file's worth of headroom; the published
-   * budget is far below it.
-   */
   @Post('mesh')
   @Roles(UserRole.ADMIN)
   @ApiBearerAuth()
-  @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'Admin: upload a .glb model for a property' })
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 300 * 1024 * 1024 } }))
-  uploadMesh(
-    @Param('slug') slug: string,
-    @CurrentUser() user: { role: UserRole },
-    @UploadedFile() file: { originalname: string; buffer: Buffer; mimetype: string },
-    @Query('kind') kind?: 'mesh' | 'proxy',
-    /** Replaces this model rather than adding another. */
-    @Query('twinId') twinId?: string,
-    @Query('label') label?: string,
-    @Query('twinKind') twinKind?: string,
-  ) {
-    return this.service.uploadMesh(slug, user.role, file, {
-      kind: kind === 'proxy' ? 'proxy' : 'mesh',
-      twinId,
-      label,
-      twinKind,
-    });
+  @ApiOperation({ summary: 'Admin: publish an uploaded .glb. Returns a job to follow at /media/jobs/:id.' })
+  publishMesh(@Param('slug') slug: string, @CurrentUser() user: { id: string; role: UserRole }, @Body() dto: PublishMeshDto) {
+    return this.service.publishMesh(slug, user, dto);
+  }
+
+  @Post(':twinId/shrink')
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: make a published model load faster. Returns a job.' })
+  shrink(@Param('slug') slug: string, @Param('twinId') twinId: string, @CurrentUser() user: { id: string; role: UserRole }) {
+    return this.service.shrink(slug, twinId, user);
   }
 
   @Patch(':twinId')
@@ -64,11 +49,12 @@ export class TwinsController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Admin: label, kind, scale, floors and capture details' })
   update(
+    @Param('slug') slug: string,
     @Param('twinId') twinId: string,
     @CurrentUser() user: { role: UserRole },
     @Body() dto: UpsertTwinDto,
   ) {
-    return this.service.update(twinId, user.role, dto);
+    return this.service.update(slug, twinId, user.role, dto);
   }
 
   @Delete(':twinId')
@@ -123,22 +109,17 @@ export class TwinsController {
     return this.service.removeWaypoint(id, user.role);
   }
 
-  /**
-   * Long-running by nature — around twenty-five seconds per stop, in a browser.
-   * Kept synchronous because it is an admin action taken once after placing the
-   * stops, and an author watching it finish is better served than one polling a
-   * job they have no other reason to care about.
-   */
   @Post(':twinId/panoramas')
   @Roles(UserRole.ADMIN)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Admin: render a 360° view from every stop' })
+  @ApiOperation({ summary: 'Admin: take a 360° view from every stop. Returns a job.' })
   bakePanoramas(
+    @Param('slug') slug: string,
     @Param('twinId') twinId: string,
-    @CurrentUser() user: { role: UserRole },
+    @CurrentUser() user: { id: string; role: UserRole },
     @Query('stale') stale?: string,
   ) {
-    return this.service.bakePanoramas(twinId, user.role, { stale: stale === 'true' });
+    return this.service.bakePanoramas(slug, twinId, user, { stale: stale === 'true' });
   }
 
   @Post(':twinId/tags')

@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
@@ -7,6 +7,7 @@ import { Roles } from '../common/decorators/roles.decorator.js';
 import { CreateCinematicSceneDto } from './dto/create-cinematic-scene.dto.js';
 import { CreateFloorPlanDto } from './dto/create-floor-plan.dto.js';
 import { CreateTourSceneDto, CreateTourSectionDto } from './dto/create-tour-section.dto.js';
+import { OrderDto, UpdateCinematicSceneDto, UpdateVRSceneDto } from './dto/update-scene.dto.js';
 import { ToursService } from './tours.service.js';
 
 @ApiTags('Tours')
@@ -33,6 +34,30 @@ export class ToursController {
     @Body() dto: CreateCinematicSceneDto,
   ) {
     return this.service.addCinematicScene(slug, user.id, user.role, dto);
+  }
+
+  @Patch('cinematic/order')
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Put the cinematic scenes in order' })
+  reorderCinematic(@Param('slug') slug: string, @CurrentUser() user: { id: string; role: UserRole }, @Body() dto: OrderDto) {
+    return this.service.reorderCinematic(slug, user.id, user.role, dto.ids);
+  }
+
+  @Patch('cinematic/:id')
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Rename a cinematic scene or change its cover' })
+  updateCinematicScene(@Param('slug') slug: string, @Param('id') id: string, @CurrentUser() user: { id: string; role: UserRole }, @Body() dto: UpdateCinematicSceneDto) {
+    return this.service.updateCinematicScene(slug, id, user.id, user.role, dto);
+  }
+
+  @Post('cinematic/:id/prepare')
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Make a film play well on every device. Returns a job, or null if there is nothing to do.' })
+  prepareFilm(@Param('slug') slug: string, @Param('id') id: string, @CurrentUser() user: { id: string; role: UserRole }) {
+    return this.service.prepareFilm(slug, id, user.id, user.role);
   }
 
   @Delete('cinematic/:id')
@@ -132,6 +157,22 @@ export class ToursController {
     @Body() dto: CreateTourSceneDto,
   ) {
     return this.service.addVRScene(slug, user.id, user.role, dto);
+  }
+
+  @Patch('vr/order')
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Put the vr scenes in order' })
+  reorderVR(@Param('slug') slug: string, @CurrentUser() user: { id: string; role: UserRole }, @Body() dto: OrderDto) {
+    return this.service.reorderVR(slug, user.id, user.role, dto.ids);
+  }
+
+  @Patch('vr/:id')
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Rename a vr scene or change its cover' })
+  updateVRScene(@Param('slug') slug: string, @Param('id') id: string, @CurrentUser() user: { id: string; role: UserRole }, @Body() dto: UpdateVRSceneDto) {
+    return this.service.updateVRScene(slug, id, user.id, user.role, dto);
   }
 
   @Delete('vr/:id')

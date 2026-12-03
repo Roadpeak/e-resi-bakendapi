@@ -219,6 +219,10 @@ jobs:
               --entrypoint sh backend \
               -c 'NODE_OPTIONS="--experimental-require-module" node ./node_modules/prisma/build/index.js migrate deploy'
 
+            # A mistake in nginx.conf would take every site down on the restart
+            # below. Read it with the real image first, and stop here if it is wrong.
+            docker compose -f docker-compose.prod.yml run --rm --no-deps -T nginx nginx -t
+
             # Now recreate backend + nginx with the new image
             docker compose -f docker-compose.prod.yml up -d $SERVICES
             docker compose -f docker-compose.prod.yml restart nginx
