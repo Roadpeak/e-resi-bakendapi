@@ -1,4 +1,4 @@
-import { canManageProperty } from '../properties/property-owner.js';
+import { canManageProperty, PRIVATE_DEVELOPER, PRIVATE_AGENT } from '../properties/property-owner.js';
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -13,7 +13,7 @@ export class ToursService {
   private async assertOwner(propertySlug: string, userId: string, userRole: UserRole) {
     const property = await this.prisma.property.findUnique({
       where: { slug: propertySlug },
-      include: { developer: true, listedByAgent: true },
+      include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } },
     });
     if (!property) throw new NotFoundException('Property not found');
     if (!canManageProperty(property, userId, userRole)) {
@@ -76,7 +76,7 @@ export class ToursService {
   async removeCinematicScene(id: string, userId: string, userRole: UserRole) {
     const scene = await this.prisma.cinematicScene.findUnique({
       where: { id },
-      include: { property: { include: { developer: true, listedByAgent: true } } },
+      include: { property: { include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } },
     });
     if (!scene) throw new NotFoundException('Scene not found');
     if (!canManageProperty(scene.property, userId, userRole)) {
@@ -103,7 +103,7 @@ export class ToursService {
   async addTourScene(sectionId: string, userId: string, userRole: UserRole, dto: CreateTourSceneDto) {
     const section = await this.prisma.tourSection3D.findUnique({
       where: { id: sectionId },
-      include: { property: { include: { developer: true, listedByAgent: true } } },
+      include: { property: { include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } },
     });
     if (!section) throw new NotFoundException('Tour section not found');
     if (!canManageProperty(section.property, userId, userRole)) {
@@ -136,7 +136,7 @@ export class ToursService {
   async removeTourSection(id: string, userId: string, userRole: UserRole) {
     const section = await this.prisma.tourSection3D.findUnique({
       where: { id },
-      include: { property: { include: { developer: true, listedByAgent: true } } },
+      include: { property: { include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } },
     });
     if (!section) throw new NotFoundException('Section not found');
     if (!canManageProperty(section.property, userId, userRole)) {
@@ -151,7 +151,7 @@ export class ToursService {
   async remove3DScene(id: string, userId: string, userRole: UserRole) {
     const scene = await this.prisma.tourScene3D.findUnique({
       where: { id },
-      include: { section: { include: { property: { include: { developer: true, listedByAgent: true } } } } },
+      include: { section: { include: { property: { include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } } } },
     });
     if (!scene) throw new NotFoundException('Scene not found');
     if (!canManageProperty(scene.section.property, userId, userRole)) {
@@ -196,7 +196,7 @@ export class ToursService {
   async removeVRScene(id: string, userId: string, userRole: UserRole) {
     const scene = await this.prisma.tourSceneVR.findUnique({
       where: { id },
-      include: { property: { include: { developer: true, listedByAgent: true } } },
+      include: { property: { include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } },
     });
     if (!scene) throw new NotFoundException('VR scene not found');
     if (!canManageProperty(scene.property, userId, userRole)) {
@@ -237,7 +237,7 @@ export class ToursService {
   async removeFloorPlan(id: string, userId: string, userRole: UserRole) {
     const plan = await this.prisma.floorPlan.findUnique({
       where: { id },
-      include: { property: { include: { developer: true, listedByAgent: true } } },
+      include: { property: { include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } },
     });
     if (!plan) throw new NotFoundException('Floor plan not found');
     if (!canManageProperty(plan.property, userId, userRole)) {

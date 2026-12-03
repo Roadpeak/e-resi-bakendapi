@@ -1,4 +1,4 @@
-import { canManageProperty, ownerUserId } from '../properties/property-owner.js';
+import { canManageProperty, ownerUserId, PRIVATE_DEVELOPER, PRIVATE_AGENT } from '../properties/property-owner.js';
 import { publicType } from './unit-type-counts.js';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
@@ -13,7 +13,7 @@ export class UnitsService {
   private async assertPropertyOwner(propertySlug: string, userId: string, userRole: UserRole) {
     const property = await this.prisma.property.findUnique({
       where: { slug: propertySlug },
-      include: { developer: true, listedByAgent: true },
+      include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } },
     });
     if (!property) throw new NotFoundException('Property not found');
     if (!canManageProperty(property, userId, userRole)) {
@@ -22,8 +22,15 @@ export class UnitsService {
     return property;
   }
 
+  private async assertPlan(propertyId: string, floorPlanId?: string) {
+    if (floorPlanId && !await this.prisma.floorPlan.count({ where: { id: floorPlanId, propertyId } })) {
+      throw new BadRequestException('That floor plan does not belong to this development');
+    }
+  }
+
   async create(propertySlug: string, userId: string, userRole: UserRole, dto: CreateUnitDto) {
     const property = await this.assertPropertyOwner(propertySlug, userId, userRole);
+    await this.assertPlan(property.id, dto.floorPlanId);
     return this.prisma.unit.create({
       data: {
         propertyId: property.id,
@@ -191,11 +198,12 @@ export class UnitsService {
   }
 
   async update(id: string, userId: string, userRole: UserRole, dto: UpdateUnitDto) {
-    const unit = await this.prisma.unit.findUnique({ where: { id }, include: { property: { include: { developer: true, listedByAgent: true } } } });
+    const unit = await this.prisma.unit.findUnique({ where: { id }, include: { property: { include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } } });
     if (!unit) throw new NotFoundException('Unit not found');
     if (!canManageProperty(unit.property, userId, userRole)) {
       throw new ForbiddenException('You do not own this unit');
     }
+    await this.assertPlan(unit.propertyId, dto.floorPlanId);
 
     // The reservation pipeline is the single source of truth for a unit's
     // sale status. While a live reservation holds the unit — or a completed
@@ -252,7 +260,7 @@ export class UnitsService {
   }
 
   async remove(id: string, userId: string, userRole: UserRole) {
-    const unit = await this.prisma.unit.findUnique({ where: { id }, include: { property: { include: { developer: true, listedByAgent: true } } } });
+    const unit = await this.prisma.unit.findUnique({ where: { id }, include: { property: { include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } } });
     if (!unit) throw new NotFoundException('Unit not found');
     if (!canManageProperty(unit.property, userId, userRole)) {
       throw new ForbiddenException('You do not own this unit');

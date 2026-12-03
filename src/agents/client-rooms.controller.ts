@@ -77,6 +77,14 @@ export class ClientRoomsController {
     return this.rooms.create(user.id, dto);
   }
 
+  @Get('choices')
+  @Roles(UserRole.AGENT)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Developments I can put in a room: mine, and those assigned to me' })
+  choices(@CurrentUser() user: { id: string }) {
+    return this.rooms.choices(user.id);
+  }
+
   @Get(':id')
   @Roles(UserRole.AGENT)
   @ApiBearerAuth()

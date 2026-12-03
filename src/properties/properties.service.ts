@@ -1,6 +1,6 @@
 import { byDeveloper, companyKey } from '../users/public-developers.js';
 import { publicType } from '../units/unit-type-counts.js';
-import { canManageProperty, ownerName } from './property-owner.js';
+import { canManageProperty, ownerName, PRIVATE_DEVELOPER, PRIVATE_AGENT, PRIVATE_PROPERTY } from './property-owner.js';
 import {
   BadRequestException,
   ForbiddenException,
@@ -332,7 +332,7 @@ export class PropertiesService {
         await this.prisma.property.findMany({ where, orderBy, select: { id: true, priceFrom: true, currency: true } }), byPrice, rates,
       ) : null;
     // Working papers: large, and not for the public.
-    const omit = { submissionData: true, mandateDocUrl: true, reviewNotes: true, reviewedById: true } as const;
+    const omit = PRIVATE_PROPERTY;
     const pageOf = ids?.slice(query.skip, query.skip + (query.limit ?? 20));
     const place = new Map(near?.order.map((o) => [o.id, o]));
 
@@ -372,17 +372,21 @@ export class PropertiesService {
 
   // ─── Get by slug (public) ─────────────────────────────────────────────────
 
-  async findBySlug(slug: string) {
+  /**
+   * A development's page. Whoever manages it also gets its working papers,
+   * and `canManage` tells the portals whose it is.
+   */
+  async findBySlug(slug: string, viewer?: { id: string; role: UserRole } | null) {
     const found = await this.prisma.property.findUnique({
       where: { slug },
       include: {
-        developer: true,
+        developer: { omit: PRIVATE_DEVELOPER },
         managed: { select: PUBLIC_MANAGED_SELECT },
         // Public details only: the listing agent's private fields stay private.
         listedByAgent: {
           select: {
             id: true, kind: true, displayName: true, logoUrl: true, photoUrl: true,
-            phone: true, whatsapp: true, email: true, kybStatus: true,
+            phone: true, whatsapp: true, email: true, kybStatus: true, userId: true,
           },
         },
         units: { orderBy: { price: 'asc' } },
@@ -407,7 +411,11 @@ export class PropertiesService {
     if (!found || found.status === PropertyStatus.ARCHIVED) {
       throw new NotFoundException('Property not found');
     }
-    const { managed, ...property } = found;
+    const { managed, ...all } = found;
+    const canManage = Boolean(viewer && canManageProperty(found, viewer.id, viewer.role));
+    const { submissionData, mandateDocUrl, reviewNotes, reviewedById, listedByAgent: lister, ...open } = all;
+    const listedByAgent = lister && (({ userId: _account, ...shown }) => shown)(lister);
+    const property = { ...open, listedByAgent, canManage, ...(canManage && { submissionData, mandateDocUrl, reviewNotes, reviewedById }) };
     // Hand-kept counts stay private; buyers see what is left of each type.
     (property as unknown as { unitTypes: unknown[] }).unitTypes = property.unitTypes.map(
       ({ units, ...t }) => publicType({ ...t, units }),
@@ -542,7 +550,7 @@ export class PropertiesService {
   ) {
     const property = await this.prisma.property.findUnique({
       where: { slug },
-      include: { developer: true, listedByAgent: true },
+      include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } },
     });
     if (!property) throw new NotFoundException('Property not found');
 
@@ -742,7 +750,7 @@ export class PropertiesService {
 
 
   async update(slug: string, userId: string, userRole: UserRole, dto: UpdatePropertyDto) {
-    const property = await this.prisma.property.findUnique({ where: { slug }, include: { developer: true, listedByAgent: true } });
+    const property = await this.prisma.property.findUnique({ where: { slug }, include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } });
     if (!property) throw new NotFoundException('Property not found');
 
     if (!canManageProperty(property, userId, userRole)) {
@@ -797,7 +805,7 @@ export class PropertiesService {
   // ─── Publish / Unpublish ──────────────────────────────────────────────────
 
   async setStatus(slug: string, userId: string, userRole: UserRole, status: PropertyStatus) {
-    const property = await this.prisma.property.findUnique({ where: { slug }, include: { developer: true, listedByAgent: true } });
+    const property = await this.prisma.property.findUnique({ where: { slug }, include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } });
     if (!property) throw new NotFoundException('Property not found');
 
     if (!canManageProperty(property, userId, userRole)) {
@@ -842,7 +850,7 @@ export class PropertiesService {
     const property = await this.prisma.property.findUnique({
       where: { slug },
       include: {
-        developer: true, listedByAgent: true,
+        developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT },
         _count: { select: { bookings: true, inquiries: true, rentListings: true } },
       },
     });

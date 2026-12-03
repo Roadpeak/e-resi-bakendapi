@@ -1,6 +1,6 @@
 import { managedDeskUserId } from '../managed-listings/managed-contact.js';
 import { ManagedMailService } from '../managed-listings/managed-mail.service.js';
-import { ownerUserId } from '../properties/property-owner.js';
+import { ownerUserId, PRIVATE_DEVELOPER, PRIVATE_AGENT } from '../properties/property-owner.js';
 import {
   BadRequestException, ForbiddenException, Injectable, NotFoundException,
 } from '@nestjs/common';
@@ -63,7 +63,7 @@ export class ChatService {
       }
       const property = await this.prisma.property.findUnique({
         where: { slug: opts.propertySlug },
-        include: { developer: true, listedByAgent: true },
+        include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } },
       });
       if (!property) throw new NotFoundException('Property not found');
 
@@ -119,7 +119,7 @@ export class ChatService {
       }
       const property = await this.prisma.property.findUnique({
         where: { slug: opts.propertySlug },
-        include: { developer: true, listedByAgent: true },
+        include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } },
       });
       if (!property) throw new NotFoundException('Property not found');
       counterpartyId = await this.ownerOrDesk(ownerUserId(property), { propertyId: property.id });
@@ -132,7 +132,7 @@ export class ChatService {
       const listing = await this.prisma.rentListing.findUnique({
         where: { slug: opts.rentListingSlug },
         include: {
-          developer: true,
+          developer: { omit: PRIVATE_DEVELOPER },
           owner: { select: { id: true } },
           managingAgent: { select: { id: true, userId: true, displayName: true } },
         },

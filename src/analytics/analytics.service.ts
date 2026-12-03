@@ -1,5 +1,6 @@
+import { creditedAgent, handledBy } from '../agents/agent-scope.js';
 import { ManagedMailService } from '../managed-listings/managed-mail.service.js';
-import { canManageProperty, ownerUserId } from '../properties/property-owner.js';
+import { canManageProperty, ownerUserId, PRIVATE_DEVELOPER, PRIVATE_AGENT } from '../properties/property-owner.js';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AnalyticsEventType, Prisma, UserRole } from '@prisma/client';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
@@ -33,14 +34,12 @@ export class AnalyticsService {
   // ─── Track event ──────────────────────────────────────────────────────────
 
   async track(dto: TrackEventDto, userId?: string) {
-    let agentId: string | undefined;
-    if (dto.agentId && /^[a-z0-9]{20,32}$/i.test(dto.agentId)) {
-      const agent = await this.prisma.agentProfile.findUnique({
-        where: { id: dto.agentId },
-        select: { id: true },
-      });
-      agentId = agent?.id;
-    }
+    // A browser remembers an agent's link for a month, on everything it opens.
+    // The view is only theirs on a home they handle.
+    const id = (v?: string) => (v && /^[a-z0-9]{20,32}$/i.test(v) ? v : undefined);
+    const agentId = id(dto.agentId)
+      ? await creditedAgent(this.prisma, dto.agentId, { propertyId: id(dto.propertyId), rentListingId: id(dto.rentListingId) }) ?? undefined
+      : undefined;
     // A signed-in customer's first view of a development is an automatic lead
     // for its developer. Checked before this view is written; notified in the
     // background so tracking stays fast.
@@ -159,7 +158,7 @@ export class AnalyticsService {
   ) {
     const property = await this.prisma.property.findUnique({
       where: { slug: propertySlug },
-      include: { developer: true, listedByAgent: true, units: { select: { id: true, name: true } } },
+      include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT }, units: { select: { id: true, name: true } } },
     });
     if (!property) throw new NotFoundException('Property not found');
 
@@ -558,6 +557,8 @@ export class AnalyticsService {
     // properties; an agent sees all properties for just themself.
     let propertyIds: string[] | undefined;
     let agentId: string | undefined;
+    // Agents: views on homes they handle. Enquiries they brought stay theirs.
+    let handled: string[] | undefined;
 
     if (who.developerUserId) {
       const developer = await this.prisma.developerProfile.findUnique({
@@ -579,6 +580,7 @@ export class AnalyticsService {
       });
       if (!agent) throw new ForbiddenException('Agent profile required');
       agentId = agent.id;
+      handled = (await this.prisma.property.findMany({ where: handledBy(agent.id), select: { id: true } })).map((p) => p.id);
     }
 
     const scope = {
@@ -592,6 +594,7 @@ export class AnalyticsService {
         where: {
           ...scope,
           agentId: agentId ?? { not: null },
+          ...(handled && { propertyId: { in: handled } }),
           type: 'PAGE_VIEW',
           createdAt: { gte: since },
         },
@@ -602,6 +605,7 @@ export class AnalyticsService {
         where: {
           ...scope,
           agentId: agentId ?? { not: null },
+          ...(handled && { propertyId: { in: handled } }),
           type: 'TOUR_START',
           createdAt: { gte: since },
         },
@@ -718,9 +722,10 @@ export class AnalyticsService {
 
     let propertyIds: string[] | undefined;
     let agentId: string | undefined;
-    // Agents: views through their referral links, plus every view of a
-    // development they own.
+    // Agents: every view of a development they own, and views through their
+    // links of those assigned to them.
     let ownIds: string[] = [];
+    let handled: string[] = [];
     if (who.developerUserId) {
       const developer = await this.prisma.developerProfile.findUnique({
         where: { userId: who.developerUserId },
@@ -741,7 +746,9 @@ export class AnalyticsService {
       });
       if (!agent) throw new ForbiddenException('Agent profile required');
       agentId = agent.id;
-      ownIds = (await this.prisma.property.findMany({ where: { listedByAgentId: agent.id }, select: { id: true } })).map((p) => p.id);
+      const homes = await this.prisma.property.findMany({ where: handledBy(agent.id), select: { id: true, listedByAgentId: true } });
+      handled = homes.map((p) => p.id);
+      ownIds = homes.filter((p) => p.listedByAgentId === agent.id).map((p) => p.id);
     }
 
     const grouped = await this.prisma.analyticsEvent.groupBy({
@@ -751,9 +758,7 @@ export class AnalyticsService {
         userId: { not: null },
         createdAt: { gte: since },
         ...(propertyIds && { propertyId: { in: propertyIds } }),
-        ...(agentId && (ownIds.length
-          ? { OR: [{ agentId }, { propertyId: { in: ownIds } }] }
-          : { agentId })),
+        ...(agentId && { OR: [{ agentId, propertyId: { in: handled } }, { propertyId: { in: ownIds } }] }),
       },
       _count: true,
       _max: { createdAt: true },

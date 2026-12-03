@@ -1,4 +1,4 @@
-import { canManageProperty } from '../properties/property-owner.js';
+import { canManageProperty, PRIVATE_DEVELOPER, PRIVATE_AGENT } from '../properties/property-owner.js';
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AmenityType, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -11,7 +11,7 @@ export class AmenitiesService {
   private async assertOwner(propertySlug: string, userId: string, userRole: UserRole) {
     const property = await this.prisma.property.findUnique({
       where: { slug: propertySlug },
-      include: { developer: true, listedByAgent: true },
+      include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } },
     });
     if (!property) throw new NotFoundException('Property not found');
     if (!canManageProperty(property, userId, userRole)) {
@@ -61,7 +61,7 @@ export class AmenitiesService {
   async remove(id: string, userId: string, userRole: UserRole) {
     const amenity = await this.prisma.amenity.findUnique({
       where: { id },
-      include: { property: { include: { developer: true, listedByAgent: true } } },
+      include: { property: { include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } },
     });
     if (!amenity) throw new NotFoundException('Amenity not found');
     if (!canManageProperty(amenity.property, userId, userRole)) {

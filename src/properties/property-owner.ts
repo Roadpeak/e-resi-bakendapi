@@ -13,6 +13,16 @@ export const OWNER_INCLUDE = {
   listedByAgent: { select: { id: true, userId: true, displayName: true } },
 } as const;
 
+/**
+ * Verification papers and form answers, left out wherever a whole profile is
+ * loaded with something else: that something is often sent to other people.
+ */
+export const PRIVATE_DEVELOPER = { kybDocuments: true, kybReviewedBy: true, onboarding: true } as const;
+export const PRIVATE_AGENT = { kybDocuments: true, kybReviewedBy: true, kybRejectionReason: true, registrationNumber: true } as const;
+
+/** A development's own working papers: for whoever manages it, never the public. */
+export const PRIVATE_PROPERTY = { submissionData: true, mandateDocUrl: true, reviewNotes: true, reviewedById: true } as const;
+
 export interface OwnedProperty {
   developer?: { userId: string } | null;
   listedByAgent?: { userId: string } | null;

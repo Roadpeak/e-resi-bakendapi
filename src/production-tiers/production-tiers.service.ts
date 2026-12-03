@@ -1,4 +1,4 @@
-import { canManageProperty, ownerUserId } from '../properties/property-owner.js';
+import { canManageProperty, ownerUserId, PRIVATE_DEVELOPER, PRIVATE_AGENT } from '../properties/property-owner.js';
 import { ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ProductionTierType, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -80,7 +80,7 @@ export class ProductionTiersService {
   async setTier(dto: SetProductionTierDto, userId: string, userRole: UserRole) {
     const property = await this.prisma.property.findUnique({
       where: { slug: dto.propertySlug },
-      include: { developer: true, listedByAgent: true },
+      include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } },
     });
     if (!property) throw new NotFoundException('Property not found');
     if (!canManageProperty(property, userId, userRole)) {

@@ -1,3 +1,4 @@
+import { PRIVATE_DEVELOPER } from '../properties/property-owner.js';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PropertyCategory, RentListingStatus, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -30,7 +31,7 @@ export class RentListingsService {
     const listing = await this.prisma.rentListing.findUnique({
       where: { id: rentListingId },
       include: {
-        developer: true,
+        developer: { omit: PRIVATE_DEVELOPER },
         managingAgent: { select: { userId: true } },
         listedByAgent: { select: { userId: true } },
       },
@@ -259,11 +260,11 @@ export class RentListingsService {
 
   // ─── Public: by slug ──────────────────────────────────────────────────────
 
-  async findBySlug(slug: string) {
+  async findBySlug(slug: string, viewer?: { id: string; role: UserRole } | null) {
     const found = await this.prisma.rentListing.findUnique({
       where: { slug },
       include: {
-        developer: true,
+        developer: { omit: PRIVATE_DEVELOPER },
         managed: { select: PUBLIC_MANAGED_SELECT },
         listedByAgent: { select: { id: true, displayName: true, photoUrl: true, phone: true } },
         // Who a tenant deals with when an agent runs the letting.
@@ -300,6 +301,8 @@ export class RentListingsService {
     const { managed, ...own } = found;
     const listing = {
       ...own,
+      // Tells the portals whose it is.
+      canManage: Boolean(viewer && await this.assertOwner(found.id, viewer.id, viewer.role).then(() => true, () => false)),
       // Run by e-resi: the landlord or developer whose details the team entered.
       developer: own.developer ?? (managed && !own.listedByAgentId ? managedAsDeveloper(managed) : null),
     };
@@ -481,7 +484,12 @@ export class RentListingsService {
   // ─── Rent Units CRUD ──────────────────────────────────────────────────────
 
   async addRentUnit(rentListingId: string, userId: string, userRole: UserRole, dto: CreateRentUnitDto) {
-    await this.assertOwner(rentListingId, userId, userRole);
+    const listing = await this.assertOwner(rentListingId, userId, userRole);
+    // Letting a unit can mark it reserved, so it must be in this rental's own building.
+    if (dto.unitId) {
+      const inBuilding = listing.propertyId && await this.prisma.unit.count({ where: { id: dto.unitId, propertyId: listing.propertyId } });
+      if (!inBuilding) throw new BadRequestException('That unit is not in this development');
+    }
     return this.prisma.rentUnit.create({
       data: {
         rentListingId,

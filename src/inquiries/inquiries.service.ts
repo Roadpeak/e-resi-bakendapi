@@ -1,5 +1,6 @@
+import { managedRentalsWhere, rentalManager } from '../rent-listings/rental-manager.js';
 import { ManagedMailService } from '../managed-listings/managed-mail.service.js';
-import { ownerUserId } from '../properties/property-owner.js';
+import { ownerUserId, PRIVATE_DEVELOPER, PRIVATE_AGENT, PRIVATE_PROPERTY } from '../properties/property-owner.js';
 import {
   BadRequestException,
   ForbiddenException,
@@ -168,12 +169,13 @@ export class InquiriesService {
       .then((ps) => ps.map((p) => p.id));
 
     const rentListingIds = await this.prisma.rentListing
-      .findMany({ where: { developerId: developer.id }, select: { id: true } })
+      // Rentals an agent or owner runs in their building are not theirs to read.
+      .findMany({ where: managedRentalsWhere({ kind: 'DEVELOPER', id: developer.id }), select: { id: true } })
       .then((rs) => rs.map((r) => r.id));
 
     const where = {
       OR: [
-        { propertyId: { in: propertyIds } },
+        { propertyId: { in: propertyIds }, rentListingId: null },
         { rentListingId: { in: rentListingIds } },
       ],
       ...(status && { status }),
@@ -234,17 +236,18 @@ export class InquiriesService {
     const inquiry = await this.prisma.inquiry.findUnique({
       where: { id },
       include: {
-        property: { include: { developer: true, listedByAgent: true } },
-        rentListing: { include: { developer: true, managingAgent: { select: { userId: true } } } },
+        property: { omit: PRIVATE_PROPERTY, include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } },
+        rentListing: { include: { developer: { omit: PRIVATE_DEVELOPER }, managingAgent: { select: { userId: true } } } },
         replies: { orderBy: { createdAt: 'asc' }, include: { sender: { select: { id: true, firstName: true, lastName: true, avatarUrl: true, role: true } } } },
       },
     });
     if (!inquiry) throw new NotFoundException('Inquiry not found');
 
     const isOwner = inquiry.userId === requesterId;
-    const isDeveloperOfProperty = ownerUserId(inquiry.property) === requesterId;
-    const isDeveloperOfListing = ownerUserId(inquiry.rentListing) === requesterId
-      || inquiry.rentListing?.managingAgent?.userId === requesterId;
+    const isDeveloperOfProperty = !inquiry.rentListingId && ownerUserId(inquiry.property) === requesterId;
+    // A rental's enquiries belong to whoever runs the letting.
+    const isDeveloperOfListing = !!inquiry.rentListingId
+      && (await rentalManager(this.prisma, inquiry.rentListingId))?.userId === requesterId;
     const isAdmin = requesterRole === UserRole.ADMIN;
     // The attributed agent is a party: the lead was routed to them, and a
     // routed lead they cannot open or answer is not routed at all.

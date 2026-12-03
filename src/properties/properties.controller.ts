@@ -1,3 +1,4 @@
+import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard.js';
 import {
   BadRequestException,
   Body,
@@ -10,6 +11,7 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PropertyStatus, UserRole } from '@prisma/client';
@@ -142,10 +144,11 @@ export class PropertiesController {
   }
 
   @Public()
+  @UseGuards(OptionalJwtGuard)
   @Get(':slug')
-  @ApiOperation({ summary: 'Public: get property detail by slug' })
-  findBySlug(@Param('slug') slug: string) {
-    return this.propertiesService.findBySlug(slug);
+  @ApiOperation({ summary: 'Public: get property detail by slug. Whoever manages it also gets its working papers' })
+  findBySlug(@Param('slug') slug: string, @CurrentUser() user: { id: string; role: UserRole } | null) {
+    return this.propertiesService.findBySlug(slug, user);
   }
 
   @Post()

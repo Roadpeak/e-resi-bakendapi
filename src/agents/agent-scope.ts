@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import type { PrismaService } from '../prisma/prisma.service.js';
 
 /**
@@ -45,4 +46,14 @@ export async function creditedAgent(
     select: { id: true },
   });
   return assigned ? agent.id : null;
+}
+
+/** The developments an agent works: their own, and those a developer has assigned to them. */
+export function handledBy(agentId: string): Prisma.PropertyWhereInput {
+  return {
+    OR: [
+      { listedByAgentId: agentId },
+      { agentAssignments: { some: { isActive: true, partnership: { agentId, status: 'ACTIVE' } } } },
+    ],
+  };
 }

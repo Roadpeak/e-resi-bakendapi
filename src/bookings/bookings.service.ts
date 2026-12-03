@@ -1,6 +1,6 @@
 import { ManagedMailService } from '../managed-listings/managed-mail.service.js';
 import { managedRentalsWhere, rentalManager } from '../rent-listings/rental-manager.js';
-import { ownerUserId } from '../properties/property-owner.js';
+import { ownerUserId, PRIVATE_DEVELOPER, PRIVATE_AGENT, PRIVATE_PROPERTY } from '../properties/property-owner.js';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { BookingStatus, UserRole } from '@prisma/client';
 import { creditedAgent } from '../agents/agent-scope.js';
@@ -223,7 +223,7 @@ export class BookingsService {
     const booking = await this.prisma.booking.findUnique({
       where: { id },
       include: {
-        property: { include: { developer: true, listedByAgent: true } },
+        property: { omit: PRIVATE_PROPERTY, include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } },
         rentListing: { select: { name: true } },
       },
     });
@@ -244,7 +244,7 @@ export class BookingsService {
       : false;
     if (
       userRole !== UserRole.ADMIN &&
-      ownerUserId(booking.property) !== userId &&
+      (booking.rentListingId !== null || ownerUserId(booking.property) !== userId) &&
       rentalManagerUserId !== userId &&
       !isAttributedAgent
     ) {
@@ -325,15 +325,18 @@ export class BookingsService {
   async cancel(id: string, userId: string, userRole: UserRole) {
     const booking = await this.prisma.booking.findUnique({
       where: { id },
-      include: { property: { include: { developer: true, listedByAgent: true } } },
+      include: { property: { omit: PRIVATE_PROPERTY, include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } },
     });
     if (!booking) throw new NotFoundException('Booking not found');
 
     const isOwner = booking.userId === userId;
-    const isDeveloper = ownerUserId(booking.property) === userId;
+    // A rental viewing is for whoever runs the letting, not the building's developer.
+    const runs = booking.rentListingId
+      ? (await rentalManager(this.prisma, booking.rentListingId))?.userId === userId
+      : ownerUserId(booking.property) === userId;
     const isAdmin = userRole === UserRole.ADMIN;
 
-    if (!isOwner && !isDeveloper && !isAdmin) throw new ForbiddenException('Access denied');
+    if (!isOwner && !runs && !isAdmin) throw new ForbiddenException('Access denied');
     if (booking.status === BookingStatus.CANCELLED) throw new ForbiddenException('Booking already cancelled');
 
     return this.prisma.booking.update({ where: { id }, data: { status: BookingStatus.CANCELLED } });

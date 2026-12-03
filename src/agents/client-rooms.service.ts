@@ -5,8 +5,9 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
-import { KybStatus } from '@prisma/client';
+import { KybStatus, type Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { handledBy } from './agent-scope.js';
 
 /**
  * Client rooms — an agent's private shortlist for one buyer.
@@ -69,14 +70,23 @@ export class ClientRoomsService {
     return room;
   }
 
-  /** Only published properties can be put in front of a client. */
-  private async validateProperties(propertyIds: string[]) {
-    if (!propertyIds.length) return;
-    const found = await this.prisma.property.count({
-      where: { id: { in: propertyIds }, status: 'ACTIVE' },
+  /** What an agent can put in front of a client: live developments they list or have been assigned. */
+  private offerable(agentId: string): Prisma.PropertyWhereInput {
+    return { status: { in: ['ACTIVE', 'OFF_PLAN'] }, ...handledBy(agentId) };
+  }
+
+  async choices(userId: string) {
+    const agent = await this.requireAgent(userId);
+    return this.prisma.property.findMany({
+      where: this.offerable(agent.id), orderBy: { createdAt: 'desc' }, select: { id: true, name: true, city: true, neighborhood: true },
     });
+  }
+
+  private async validateProperties(agentId: string, propertyIds: string[]) {
+    if (!propertyIds.length) return;
+    const found = await this.prisma.property.count({ where: { id: { in: propertyIds }, ...this.offerable(agentId) } });
     if (found !== new Set(propertyIds).size) {
-      throw new BadRequestException('Every property in a room must be a live listing');
+      throw new BadRequestException('A room can only hold live developments you list or have been assigned');
     }
   }
 
@@ -86,7 +96,7 @@ export class ClientRoomsService {
   ) {
     const agent = await this.requireAgent(userId);
     const propertyIds = [...new Set(dto.propertyIds ?? [])];
-    await this.validateProperties(propertyIds);
+    await this.validateProperties(agent.id, propertyIds);
 
     return this.prisma.clientRoom.create({
       data: {
@@ -184,9 +194,9 @@ export class ClientRoomsService {
    * and reconciling that server-side beats making the UI issue a diff.
    */
   async setItems(roomId: string, userId: string, propertyIds: string[]) {
-    await this.assertMine(roomId, userId);
+    const room = await this.assertMine(roomId, userId);
     const unique = [...new Set(propertyIds)];
-    await this.validateProperties(unique);
+    await this.validateProperties(room.agentId, unique);
     await this.prisma.$transaction([
       this.prisma.clientRoomItem.deleteMany({ where: { roomId } }),
       this.prisma.clientRoomItem.createMany({

@@ -1,4 +1,4 @@
-import { canManageProperty } from '../properties/property-owner.js';
+import { canManageProperty, PRIVATE_DEVELOPER, PRIVATE_AGENT } from '../properties/property-owner.js';
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -13,7 +13,7 @@ export class ConstructionUpdatesService {
   private async assertOwner(propertySlug: string, userId: string, userRole: UserRole) {
     const property = await this.prisma.property.findUnique({
       where: { slug: propertySlug },
-      include: { developer: true, listedByAgent: true },
+      include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } },
     });
     if (!property) throw new NotFoundException('Property not found');
     if (!canManageProperty(property, userId, userRole)) {
@@ -65,7 +65,7 @@ export class ConstructionUpdatesService {
   async update(id: string, userId: string, userRole: UserRole, dto: UpdateConstructionUpdateDto) {
     const update = await this.prisma.constructionUpdate.findUnique({
       where: { id },
-      include: { property: { include: { developer: true, listedByAgent: true } } },
+      include: { property: { include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } },
     });
     if (!update) throw new NotFoundException('Construction update not found');
     if (!canManageProperty(update.property, userId, userRole)) {
@@ -87,7 +87,7 @@ export class ConstructionUpdatesService {
   async remove(id: string, userId: string, userRole: UserRole) {
     const update = await this.prisma.constructionUpdate.findUnique({
       where: { id },
-      include: { property: { include: { developer: true, listedByAgent: true } } },
+      include: { property: { include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } },
     });
     if (!update) throw new NotFoundException('Construction update not found');
     if (!canManageProperty(update.property, userId, userRole)) {

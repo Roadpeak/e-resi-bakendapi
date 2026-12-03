@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard.js';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { PropertyCategory, RentListingStatus, UserRole } from '@prisma/client';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
@@ -54,10 +55,11 @@ export class RentListingsController {
   }
 
   @Public()
+  @UseGuards(OptionalJwtGuard)
   @Get(':slug')
   @ApiOperation({ summary: 'Public: get rent listing by slug' })
-  findBySlug(@Param('slug') slug: string) {
-    return this.service.findBySlug(slug);
+  findBySlug(@Param('slug') slug: string, @CurrentUser() user: { id: string; role: UserRole } | null) {
+    return this.service.findBySlug(slug, user);
   }
 
   @Post()

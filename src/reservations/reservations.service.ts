@@ -1,4 +1,4 @@
-import { ownerUserId } from '../properties/property-owner.js';
+import { ownerUserId, PRIVATE_DEVELOPER, PRIVATE_AGENT, PRIVATE_PROPERTY } from '../properties/property-owner.js';
 import {
   BadRequestException,
   ForbiddenException,
@@ -228,7 +228,7 @@ export class ReservationsService {
     const reservation = await this.prisma.reservation.findUnique({
       where: { id },
       include: {
-        unit: { include: { property: { include: { developer: true, listedByAgent: true } } } },
+        unit: { include: { property: { omit: PRIVATE_PROPERTY, include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } } },
         user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
         documents: true,
         payments: { orderBy: { createdAt: 'desc' } },

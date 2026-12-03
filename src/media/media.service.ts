@@ -1,4 +1,4 @@
-import { canManageProperty, ownerUserId } from '../properties/property-owner.js';
+import { canManageProperty, ownerUserId, PRIVATE_DEVELOPER, PRIVATE_AGENT } from '../properties/property-owner.js';
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { MediaType, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -42,7 +42,7 @@ export class MediaService {
   ) {
     const property = await this.prisma.property.findUnique({
       where: { slug: propertySlug },
-      include: { developer: true, listedByAgent: true },
+      include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } },
     });
     if (!property) throw new NotFoundException('Property not found');
     if (!canManageProperty(property, userId, userRole)) {
@@ -74,7 +74,7 @@ export class MediaService {
   ) {
     const listing = await this.prisma.rentListing.findUnique({
       where: { id: rentListingId },
-      include: { developer: true, managingAgent: { select: { userId: true } } },
+      include: { developer: { omit: PRIVATE_DEVELOPER }, managingAgent: { select: { userId: true } } },
     });
     if (!listing) throw new NotFoundException('Rent listing not found');
     // Owners photograph their own units — that is the entire point of an
@@ -123,8 +123,8 @@ export class MediaService {
     const asset = await this.prisma.mediaAsset.findUnique({
       where: { id },
       include: {
-        property: { include: { developer: true, listedByAgent: true } },
-        rentListing: { include: { developer: true, managingAgent: { select: { userId: true } } } },
+        property: { include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } },
+        rentListing: { include: { developer: { omit: PRIVATE_DEVELOPER }, managingAgent: { select: { userId: true } } } },
       },
     });
     if (!asset) throw new NotFoundException('Media asset not found');
@@ -151,7 +151,7 @@ export class MediaService {
   async reorder(propertySlug: string, userId: string, userRole: UserRole, orderedIds: string[]) {
     const property = await this.prisma.property.findUnique({
       where: { slug: propertySlug },
-      include: { developer: true, listedByAgent: true },
+      include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } },
     });
     if (!property) throw new NotFoundException('Property not found');
     if (!canManageProperty(property, userId, userRole)) {
@@ -160,7 +160,8 @@ export class MediaService {
 
     await this.prisma.$transaction(
       orderedIds.map((id, index) =>
-        this.prisma.mediaAsset.update({ where: { id }, data: { order: index } }),
+        // Only this development's own photos move, whatever ids were sent.
+        this.prisma.mediaAsset.updateMany({ where: { id, propertyId: property.id }, data: { order: index } }),
       ),
     );
 

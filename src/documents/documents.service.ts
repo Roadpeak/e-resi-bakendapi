@@ -1,4 +1,4 @@
-import { ownerUserId } from '../properties/property-owner.js';
+import { ownerUserId, PRIVATE_DEVELOPER, PRIVATE_AGENT, PRIVATE_PROPERTY } from '../properties/property-owner.js';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -39,7 +39,7 @@ export class DocumentsService {
     if (dto.reservationId) {
       const reservation = await this.prisma.reservation.findUnique({
         where: { id: dto.reservationId },
-        include: { unit: { include: { property: { include: { developer: true, listedByAgent: true } } } } },
+        include: { unit: { include: { property: { omit: PRIVATE_PROPERTY, include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } } } },
       });
       if (!reservation) throw new NotFoundException('Reservation not found');
 
@@ -90,7 +90,7 @@ export class DocumentsService {
       where: { id: dto.parentId },
       include: {
         reservation: {
-          include: { unit: { include: { property: { include: { developer: true, listedByAgent: true } } } } },
+          include: { unit: { include: { property: { omit: PRIVATE_PROPERTY, include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } } } },
         },
       },
     });
@@ -181,7 +181,7 @@ export class DocumentsService {
   async findForReservation(reservationId: string, userId: string, userRole: UserRole) {
     const reservation = await this.prisma.reservation.findUnique({
       where: { id: reservationId },
-      include: { unit: { include: { property: { include: { developer: true, listedByAgent: true } } } } },
+      include: { unit: { include: { property: { omit: PRIVATE_PROPERTY, include: { developer: { omit: PRIVATE_DEVELOPER }, listedByAgent: { omit: PRIVATE_AGENT } } } } } },
     });
     if (!reservation) throw new NotFoundException('Reservation not found');
 
