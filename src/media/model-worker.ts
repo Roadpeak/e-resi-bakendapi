@@ -7,9 +7,7 @@
  * Node names and the node tree are left alone on purpose: the viewer reads the
  * rooms out of them, and every stop and tag was placed against that geometry.
  */
-import { NodeIO, type Document } from '@gltf-transform/core';
-import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
-import { cloneDocument, dedup, getSceneVertexCount, meshopt, prune, simplify, textureCompress, VertexCountMethod, weld } from '@gltf-transform/functions';
+import type { Document } from '@gltf-transform/core' with { 'resolution-mode': 'import' };
 import sharp from 'sharp';
 import { stat } from 'node:fs/promises';
 
@@ -19,16 +17,20 @@ const MAX_TRIANGLES = 400_000;
 const PREVIEW_TRIANGLES = 60_000;
 
 const say = (step: string, percent: number) => process.send?.({ step, percent });
-const triangles = (doc: Document) =>
-  doc.getRoot().listScenes().reduce((n, s) => n + getSceneVertexCount(s, VertexCountMethod.RENDER) / 3, 0);
-
 async function main() {
   const [input, output, preview] = process.argv.slice(2);
-  // ES-module only packages; import() keeps this file loadable as CommonJS.
+  // import(), not require: these are ES modules underneath, and the Node in our
+  // image (22.11) refuses to require one. A newer Node on a laptop allows it, so
+  // a plain import here works in testing and fails on the server.
+  const { NodeIO } = await import('@gltf-transform/core');
+  const { ALL_EXTENSIONS } = await import('@gltf-transform/extensions');
+  const { cloneDocument, dedup, getSceneVertexCount, meshopt, prune, simplify, textureCompress, VertexCountMethod, weld } = await import('@gltf-transform/functions');
   const { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } = await import('meshoptimizer');
   // @ts-expect-error the package ships no types
   const draco3d = (await import('draco3d')) as unknown as { default?: any; createDecoderModule?: any };
   const draco = draco3d.default ?? draco3d;
+  const triangles = (doc: Document) =>
+    doc.getRoot().listScenes().reduce((n, scene) => n + getSceneVertexCount(scene, VertexCountMethod.RENDER) / 3, 0);
   await Promise.all([MeshoptDecoder.ready, MeshoptEncoder.ready, MeshoptSimplifier.ready]);
 
   const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({
