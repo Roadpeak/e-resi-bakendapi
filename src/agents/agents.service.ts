@@ -5,11 +5,15 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { AgentKind, AgentSpecialty, KybStatus, UserRole } from '@prisma/client';
+import { resolveAppUrl } from '../common/app-url.js';
+import { MailService } from '../mail/mail.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PaginationDto, paginateMeta } from '../common/dto/pagination.dto.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
 import type { SubmitAgentKycDto } from './dto/submit-agent-kyc.dto.js';
+import type { InviteAgentDto } from './dto/invite-agent.dto.js';
 import type { UpdateAgentProfileDto } from './dto/update-agent-profile.dto.js';
 import type { RevealContactDto } from './dto/reveal-contact.dto.js';
 
@@ -72,6 +76,8 @@ export class AgentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly events: PlatformEventsService,
+    private readonly mail: MailService,
+    private readonly config: ConfigService,
   ) {}
 
   // ─── Agent: own profile ───────────────────────────────────────────────────
@@ -209,7 +215,50 @@ export class AgentsService {
       },
     });
     if (!profile) throw new NotFoundException('Agent not found');
-    return profile;
+    const last = await this.lastInvite(id);
+    return { ...profile, lastInvitedAt: last?.createdAt ?? null };
+  }
+
+  private lastInvite(id: string) {
+    return this.prisma.auditLog.findFirst({
+      where: { targetType: 'AgentProfile', targetId: id, action: 'agent.invite' },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    });
+  }
+
+  /**
+   * Email an agent who has not sent documents, inviting them to finish. Goes
+   * to the login address, which is the account they have to sign in with.
+   */
+  async inviteToVerify(id: string, adminId: string, dto: InviteAgentDto) {
+    const profile = await this.prisma.agentProfile.findUnique({
+      where: { id },
+      select: { displayName: true, kybStatus: true, user: { select: { email: true, isActive: true } } },
+    });
+    if (!profile) throw new NotFoundException('Agent not found');
+    if (profile.kybStatus !== KybStatus.NOT_SUBMITTED) {
+      throw new BadRequestException('This agent has already sent their documents');
+    }
+    if (!profile.user.isActive) throw new BadRequestException('This account is suspended');
+    const last = await this.lastInvite(id);
+    if (last && Date.now() - last.createdAt.getTime() < 24 * 60 * 60 * 1000) {
+      throw new BadRequestException('This agent was already invited in the last 24 hours');
+    }
+
+    const sent = await this.mail.sendNotice(
+      profile.user.email, dto.subject, dto.subject, dto.message,
+      { label: 'Finish setting up', url: `${resolveAppUrl(this.config)}/agent/profile#verification` },
+    );
+    if (!sent) throw new BadRequestException('The email could not be sent. Try again shortly.');
+
+    const entry = await this.prisma.auditLog.create({
+      data: {
+        actorId: adminId, action: 'agent.invite', targetType: 'AgentProfile', targetId: id,
+        summary: `Invited ${profile.displayName} (${profile.user.email}) to finish verification`,
+      },
+    });
+    return { sentTo: profile.user.email, lastInvitedAt: entry.createdAt };
   }
 
   /**

@@ -297,7 +297,7 @@ export function renderNotice(p: {
         <tr><td style="padding:36px 40px 0;">${logo()}</td></tr>
         <tr><td style="padding:28px 40px 36px;">
           <div style="font-family:Helvetica,Arial,sans-serif;font-size:24px;font-weight:400;color:${INK};">${escapeHtml(p.heading)}</div>
-          <div style="font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:${MUTED};padding-top:10px;">${escapeHtml(p.body)}</div>
+          <div style="font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:${MUTED};padding-top:10px;">${escapeHtml(p.body).replace(/\r?\n/g, '<br>')}</div>
           ${callout}
           ${cta}
           ${p.footnote

@@ -18,6 +18,7 @@ import { PaginationDto } from '../common/dto/pagination.dto.js';
 import { AgentsService } from './agents.service.js';
 import { PartnershipsService } from './partnerships.service.js';
 import { SubmitAgentKycDto } from './dto/submit-agent-kyc.dto.js';
+import { InviteAgentDto } from './dto/invite-agent.dto.js';
 import { UpdateAgentProfileDto } from './dto/update-agent-profile.dto.js';
 import { RevealContactDto } from './dto/reveal-contact.dto.js';
 
@@ -111,6 +112,14 @@ export class AgentsController {
   @ApiOperation({ summary: 'Admin: full agent record including KYC documents' })
   getForAdmin(@Param('id') id: string) {
     return this.agents.getForAdmin(id);
+  }
+
+  @Post('admin/:id/invite')
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: email an agent inviting them to finish verification' })
+  invite(@Param('id') id: string, @CurrentUser() admin: { id: string }, @Body() dto: InviteAgentDto) {
+    return this.agents.inviteToVerify(id, admin.id, dto);
   }
 
   @Patch('admin/:id/review')
