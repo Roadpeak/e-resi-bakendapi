@@ -457,19 +457,33 @@ export class PropertiesService {
       }),
     };
 
-    const [data, total] = await Promise.all([
+    const [rows, total] = await Promise.all([
       this.prisma.property.findMany({
         where,
         skip: query.skip,
         take: query.limit,
         orderBy: { createdAt: 'desc' },
-        include: { _count: { select: { units: true, inquiries: true } } },
+        include: {
+          _count: { select: { units: true, inquiries: true } },
+          units: { select: { status: true, unitTypeId: true } },
+          unitTypes: { select: { id: true, availableCount: true, reservedCount: true, soldCount: true } },
+        },
       }),
       this.prisma.property.count({ where }),
     ]);
 
     return {
-      data,
+      // Homes left and in all. A type with homes linked to it is counted from
+      // those; a hand-counted one adds its own numbers.
+      data: rows.map(({ units, unitTypes, ...p }) => {
+        const linked = new Set(units.map((u) => u.unitTypeId));
+        const byHand = unitTypes.filter((t) => !linked.has(t.id));
+        return {
+          ...p,
+          availableUnits: units.filter((u) => u.status === 'AVAILABLE').length + byHand.reduce((n, t) => n + t.availableCount, 0),
+          totalUnits: units.length + byHand.reduce((n, t) => n + t.availableCount + t.reservedCount + t.soldCount, 0),
+        };
+      }),
       meta: {
         total,
         page: query.page ?? 1,
