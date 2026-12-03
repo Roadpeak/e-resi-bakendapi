@@ -5,7 +5,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { Public } from '../common/decorators/public.decorator.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
 import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard.js';
-import { CommentDto, CreateReelDto, FeedQueryDto, UpdateReelDto, ViewReelDto } from './dto/reels.dto.js';
+import { CommentDto, CreateReelDto, FeedQueryDto, ReelFiltersQueryDto, UpdateReelDto, ViewReelDto } from './dto/reels.dto.js';
 import { ReelsService } from './reels.service.js';
 
 type U = { id: string; role: UserRole } | undefined;
@@ -63,6 +63,11 @@ export class ReelsController {
   feed(@Query() q: FeedQueryDto, @CurrentUser() user: U) {
     return this.reels.feed(q, { userId: user?.id, visitorId: q.visitorId });
   }
+
+  @Public()
+  @Get('filters')
+  @ApiOperation({ summary: 'Public: the areas and price ranges the live reels cover, for sale and to rent' })
+  filters(@Query() q: ReelFiltersQueryDto) { return this.reels.filters(q.agentId); }
 
   @Public()
   @UseGuards(OptionalJwtGuard)

@@ -18,7 +18,7 @@ import {
   isReservedDomain, normaliseDomain, normaliseSubdomain, subdomainOf, subdomainProblem,
 } from './custom-domain.js';
 import { orderByDistance, parseNear } from './near.util.js';
-import { orderByPrice, priceRange, type ShillingRates } from './price.util.js';
+import { orderByPrice, priceRange } from './price.util.js';
 import { ExchangeRateService } from '../admin/exchange-rate.service.js';
 import { ProductionOrdersService } from '../production-tiers/production-orders.service.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
@@ -101,31 +101,6 @@ export class PropertiesService {
     private readonly domainBilling: DomainBillingService,
     private readonly fx: ExchangeRateService,
   ) {}
-
-  private shillings: { rates: Map<string, number>; until: number } = { rates: new Map([['KES', 1]]), until: 0 };
-
-  /** Shillings to one of each currency in use, refreshed hourly. */
-  private async shillingRates(): Promise<ShillingRates> {
-    if (Date.now() < this.shillings.until) return this.shillings.rates;
-    const used = await this.prisma.property.findMany({ distinct: ['currency'], select: { currency: true } });
-    const rates = new Map([['KES', 1]]);
-    let complete = true;
-    for (const { currency } of used) {
-      if (currency === 'KES') continue;
-      try {
-        // Both legs from USD: the rate cache holds one base and refetches for any other.
-        const kes = (await this.fx.getRate('USD', 'KES')).rate;
-        rates.set(currency, kes / (await this.fx.getRate('USD', currency)).rate);
-      } catch {
-        complete = false;
-        const last = this.shillings.rates.get(currency);
-        if (last) rates.set(currency, last);
-      }
-    }
-    // After a failure, try again soon, but not on every search.
-    this.shillings = { rates, until: Date.now() + (complete ? 60 : 5) * 60_000 };
-    return rates;
-  }
 
   /**
    * Turn selected production services into order rows. Never allowed to fail
@@ -260,7 +235,7 @@ export class PropertiesService {
 
     const byPrice = query.sortBy === 'price_asc' ? 'asc' : query.sortBy === 'price_desc' ? 'desc' : null;
     const ranged = priceMin !== undefined || priceMax !== undefined;
-    const rates = byPrice || ranged ? await this.shillingRates() : null;
+    const rates = byPrice || ranged ? await this.fx.shillingRates() : null;
 
     const where: Prisma.PropertyWhereInput = {
       // Public browse: only listed statuses, whatever the caller asks for.

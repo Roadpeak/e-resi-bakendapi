@@ -4,7 +4,7 @@ import { UserRole } from '@prisma/client';
 import { AuditService } from '../admin/audit.service.js';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
-import { AdminReelStatusDto, AdminReelsQueryDto } from './dto/reels.dto.js';
+import { AdminReelLinkDto, AdminReelStatusDto, AdminReelsQueryDto } from './dto/reels.dto.js';
 import { ReelsService } from './reels.service.js';
 
 @ApiTags('Admin — reels')
@@ -16,6 +16,18 @@ export class ReelsAdminController {
 
   @Get()
   list(@Query() q: AdminReelsQueryDto) { return this.reels.adminList(q.status, q.q, q.page ?? 1); }
+
+  @Get('listings')
+  listings(@Query('q') q?: string) { return this.reels.adminLinkable(q?.trim() ?? ''); }
+
+  @Patch(':id/link')
+  async link(@Param('id') id: string, @Body() dto: AdminReelLinkDto, @CurrentUser() admin: { id: string }) {
+    const r = await this.reels.adminLink(id, dto);
+    await this.audit.record({
+      actorId: admin.id, action: r.link ? 'reel.link' : 'reel.unlink', targetType: 'Reel', targetId: id, summary: r.link?.name,
+    });
+    return r;
+  }
 
   @Get(':id/comments')
   comments(@Param('id') id: string) { return this.reels.comments(id); }

@@ -7,7 +7,9 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { PricingService } from '../admin/pricing.service.js';
 import { InvoicesService } from '../billing/invoices.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import type { CommentDto, CreateReelDto, FeedQueryDto, UpdateReelDto } from './dto/reels.dto.js';
+import { ExchangeRateService } from '../admin/exchange-rate.service.js';
+import { areasIn, matches, priceOf } from './reel-filter.js';
+import type { AdminReelLinkDto, CommentDto, CreateReelDto, FeedQueryDto, UpdateReelDto } from './dto/reels.dto.js';
 
 /**
  * Property reels: short vertical videos by agents and developers, each
@@ -29,6 +31,13 @@ const OWNER_SELECT = {
   rentListing: { select: { id: true, slug: true, name: true, priceFrom: true, currency: true, heroImageUrl: true } },
 } as const;
 
+/** Just enough to narrow reels down by place and price. */
+const PLACE_AND_PRICE = { neighborhood: true, city: true, priceFrom: true, currency: true } as const;
+const FILTER_SELECT = {
+  id: true, deal: true, city: true, neighborhood: true,
+  property: { select: PLACE_AND_PRICE }, rentListing: { select: PLACE_AND_PRICE },
+} as const;
+
 type ReelRow = Prisma.ReelGetPayload<{ include: typeof OWNER_SELECT }>;
 
 @Injectable()
@@ -40,6 +49,7 @@ export class ReelsService implements OnModuleInit {
     private readonly pricing: PricingService,
     private readonly invoices: InvoicesService,
     private readonly notifications: NotificationsService,
+    private readonly fx: ExchangeRateService,
   ) {}
 
   async onModuleInit() {
@@ -253,8 +263,13 @@ export class ReelsService implements OnModuleInit {
       ...(q.developerId && { developerId: q.developerId }),
       ...(q.only && { deal: q.only }),
     };
+    const areas = q.areas?.split('|').map((a) => a.trim()).filter(Boolean);
+    if (areas?.length || q.minPrice !== undefined || q.maxPrice !== undefined) {
+      const [rows, rates] = await Promise.all([this.prisma.reel.findMany({ where, select: FILTER_SELECT }), this.fx.shillingRates()]);
+      where.id = { in: rows.filter((r) => matches(r, { areas, minPrice: q.minPrice, maxPrice: q.maxPrice }, rates)).map((r) => r.id) };
+    }
     const pool = await this.prisma.reel.findMany({ where, orderBy: { createdAt: 'desc' }, take: 400, include: OWNER_SELECT });
-    if (pool.length === 0) return { items: [], nextOffset: null };
+    if (pool.length === 0) return { items: [], nextOffset: null, total: 0 };
 
     const profile = await this.interestProfile(viewer);
     const key = viewer.userId ?? viewer.visitorId ?? 'anon';
@@ -295,7 +310,24 @@ export class ReelsService implements OnModuleInit {
     return {
       items: page.map((r) => ({ ...this.shape(r, likedIds.has(r.id)) })),
       nextOffset: offset + limit < ranked.length ? offset + limit : null,
+      total: ranked.length,
     };
+  }
+
+  /** What there is to narrow down by, so nobody is offered an area or price with nothing in it. */
+  async filters(agentId?: string) {
+    const [rows, rates] = await Promise.all([
+      this.prisma.reel.findMany({ where: { status: 'PUBLISHED', ...(agentId && { agentId }) }, select: FILTER_SELECT }),
+      this.fx.shillingRates(),
+    ]);
+    const summary = (list: typeof rows) => {
+      const prices = list.map((r) => priceOf(r, rates)).filter((n): n is number => n !== null);
+      return {
+        count: list.length, areas: areasIn(list),
+        minPrice: prices.length ? Math.floor(Math.min(...prices)) : null, maxPrice: prices.length ? Math.ceil(Math.max(...prices)) : null,
+      };
+    };
+    return { all: summary(rows), SALE: summary(rows.filter((r) => r.deal === 'SALE')), RENT: summary(rows.filter((r) => r.deal === 'RENT')) };
   }
 
   /** Weighted counts of what this viewer liked (×3) and watched (×1, ×2 when watched through). */
@@ -505,6 +537,40 @@ export class ReelsService implements OnModuleInit {
       counts: Object.fromEntries(counts.map((c) => [c.status, c._count._all])),
       price: await this.fee(), currency: await this.pricing.platformCurrency(),
     };
+  }
+
+  /** Listings the public can open, for linking any reel to the home it shows. */
+  async adminLinkable(q: string) {
+    const name = q ? { name: { contains: q, mode: 'insensitive' as const } } : {};
+    const sel = { id: true, slug: true, name: true, city: true, neighborhood: true, category: true, heroImageUrl: true } as const;
+    const [sale, rentals] = await Promise.all([
+      this.prisma.property.findMany({ where: { ...name, status: { in: ['ACTIVE', 'OFF_PLAN', 'SOLD_OUT'] } }, select: sel, orderBy: { name: 'asc' }, take: 20 }),
+      this.prisma.rentListing.findMany({
+        where: { ...name, status: { not: 'ARCHIVED' } }, select: { ...sel, property: { select: { category: true } } }, orderBy: { name: 'asc' }, take: 20,
+      }),
+    ]);
+    return this.shapeLinkable(sale, rentals);
+  }
+
+  async adminLink(id: string, dto: AdminReelLinkDto) {
+    if (dto.propertyId && dto.rentListingId) throw new BadRequestException('Link a property or a rental, not both');
+    if (!(await this.prisma.reel.findUnique({ where: { id }, select: { id: true } }))) throw new NotFoundException('Reel not found');
+    const sel = { city: true, neighborhood: true, category: true } as const;
+    const sale = dto.propertyId
+      ? await this.prisma.property.findFirst({ where: { id: dto.propertyId, status: { in: ['ACTIVE', 'OFF_PLAN', 'SOLD_OUT'] } }, select: sel }) : null;
+    const rent = dto.rentListingId
+      ? await this.prisma.rentListing.findFirst({ where: { id: dto.rentListingId, status: { not: 'ARCHIVED' } }, select: { ...sel, property: { select: { category: true } } } }) : null;
+    if ((dto.propertyId && !sale) || (dto.rentListingId && !rent)) throw new NotFoundException('Listing not found, or not public');
+    const place = sale ?? rent;
+    const row = await this.prisma.reel.update({
+      where: { id }, include: OWNER_SELECT,
+      data: {
+        propertyId: sale ? dto.propertyId : null, rentListingId: rent ? dto.rentListingId : null,
+        deal: sale ? 'SALE' : rent ? 'RENT' : null,
+        ...(place && { city: place.city, neighborhood: place.neighborhood, category: place.category ?? rent?.property?.category ?? null }),
+      },
+    });
+    return this.shape(row, false);
   }
 
   async adminSetStatus(id: string, status: 'PUBLISHED' | 'REMOVED', reason?: string) {

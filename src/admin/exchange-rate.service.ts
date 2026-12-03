@@ -1,6 +1,7 @@
 import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
+import type { ShillingRates } from '../properties/price.util.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 /** Provider requires no key and publishes daily mid-market rates. */
@@ -37,6 +38,36 @@ export class ExchangeRateService {
     config: ConfigService,
   ) {
     this.endpoint = config.get<string>('FX_ENDPOINT', DEFAULT_ENDPOINT);
+  }
+
+  // ─── Comparing prices ────────────────────────────────────────────────────
+
+  private shillings: { rates: Map<string, number>; until: number } = { rates: new Map([['KES', 1]]), until: 0 };
+
+  /** Shillings to one of each currency listings are priced in, refreshed hourly. */
+  async shillingRates(): Promise<ShillingRates> {
+    if (Date.now() < this.shillings.until) return this.shillings.rates;
+    const [sale, rent] = await Promise.all([
+      this.prisma.property.findMany({ distinct: ['currency'], select: { currency: true } }),
+      this.prisma.rentListing.findMany({ distinct: ['currency'], select: { currency: true } }),
+    ]);
+    const rates = new Map([['KES', 1]]);
+    let complete = true;
+    for (const currency of new Set([...sale, ...rent].map((r) => r.currency))) {
+      if (currency === 'KES') continue;
+      try {
+        // Both legs from USD: the rate cache holds one base and refetches for any other.
+        const kes = (await this.getRate('USD', 'KES')).rate;
+        rates.set(currency, kes / (await this.getRate('USD', currency)).rate);
+      } catch {
+        complete = false;
+        const last = this.shillings.rates.get(currency);
+        if (last) rates.set(currency, last);
+      }
+    }
+    // After a failure, try again soon, but not on every search.
+    this.shillings = { rates, until: Date.now() + (complete ? 60 : 5) * 60_000 };
+    return rates;
   }
 
   // ─── Cache ───────────────────────────────────────────────────────────────

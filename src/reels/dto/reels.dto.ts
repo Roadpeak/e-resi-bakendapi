@@ -28,10 +28,24 @@ export class FeedQueryDto {
   @IsOptional() @IsIn(['SALE', 'RENT']) only?: 'SALE' | 'RENT';
   @ApiPropertyOptional() @IsOptional() @IsString() agentId?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() developerId?: string;
+  @ApiPropertyOptional({ description: 'Areas to include, separated by |' })
+  @IsOptional() @IsString() @MaxLength(600) areas?: string;
+  @ApiPropertyOptional({ description: 'Lowest listing price, in shillings' }) @IsOptional() @Type(() => Number) @IsNumber() @Min(0) minPrice?: number;
+  @ApiPropertyOptional({ description: 'Highest listing price, in shillings' }) @IsOptional() @Type(() => Number) @IsNumber() @Min(0) maxPrice?: number;
   @ApiPropertyOptional({ description: 'Show this reel first' }) @IsOptional() @IsString() start?: string;
   @ApiPropertyOptional({ description: 'Anonymous visitor id, for personalising signed-out feeds' }) @IsOptional() @IsString() @MaxLength(64) visitorId?: string;
   @ApiPropertyOptional() @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
   @ApiPropertyOptional() @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(30) limit?: number;
+}
+
+export class ReelFiltersQueryDto {
+  @ApiPropertyOptional() @IsOptional() @IsString() agentId?: string;
+}
+
+export class AdminReelLinkDto {
+  /** Neither one unlinks. */
+  @ApiPropertyOptional() @IsOptional() @IsString() propertyId?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() rentListingId?: string;
 }
 
 export class ViewReelDto {
