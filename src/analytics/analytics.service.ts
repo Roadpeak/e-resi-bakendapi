@@ -461,7 +461,10 @@ export class AnalyticsService {
         select: { createdAt: true },
       }),
       this.prisma.booking.findMany({
-        where: { ...propertyFilter, createdAt: { gte: since } },
+        where: {
+          OR: scope.rent ? [propertyFilter, { rentListing: scope.rent }] : [propertyFilter],
+          createdAt: { gte: since },
+        },
         select: { createdAt: true },
       }),
     ]);
