@@ -1,3 +1,5 @@
+import { parseNear } from './near.util.js';
+import { Throttle } from '@nestjs/throttler';
 import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard.js';
 import {
   BadRequestException,
@@ -22,6 +24,8 @@ import { CreatePropertyDto } from './dto/create-property.dto.js';
 import { QueryPropertiesDto } from './dto/query-properties.dto.js';
 import { UpdateBrandingDto } from './dto/update-branding.dto.js';
 import { UpdatePropertyDto } from './dto/update-property.dto.js';
+import { SupportThrottlerGuard } from '../support/support-throttler.guard.js';
+import { PlaceNameService } from './place-name.service.js';
 import { NearbyPlacesService } from './nearby-places.service.js';
 import { PropertiesService } from './properties.service.js';
 
@@ -31,6 +35,7 @@ export class PropertiesController {
   constructor(
     private readonly propertiesService: PropertiesService,
     private readonly nearby: NearbyPlacesService,
+    private readonly places: PlaceNameService,
   ) {}
 
   @Public()
@@ -93,6 +98,20 @@ export class PropertiesController {
       latitude: Number.isFinite(lat) && Number.isFinite(lng) ? lat : null,
       longitude: Number.isFinite(lat) && Number.isFinite(lng) ? lng : null,
     };
+  }
+
+  /** What people call the place at a position the visitor shared. */
+  @Public()
+  @Get('place-name')
+  // Phone networks put many people behind one address, so this is generous.
+  @UseGuards(SupportThrottlerGuard)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: 'Public: the neighbourhood or town at a position' })
+  async placeName(@Query('lat') lat: string, @Query('lng') lng: string) {
+    const at = parseNear(`${lat},${lng}`, undefined);
+    if (!at || !lat || !lng) throw new BadRequestException('lat and lng must be valid coordinates');
+    return { place: await this.places.at(at.lat, at.lng) };
   }
 
   /** Above ':slug' for the same reason as nearby-suggestions. */
