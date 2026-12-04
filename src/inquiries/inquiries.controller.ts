@@ -1,7 +1,9 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
-import { InquiryStatus, UserRole } from '@prisma/client';
+import { InquiryStatus, UserRole, type User } from '@prisma/client';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
+import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard.js';
+import { customerId } from '../common/customer.js';
 import { Public } from '../common/decorators/public.decorator.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
 import { IsEnum, IsOptional } from 'class-validator';
@@ -21,15 +23,13 @@ import { InquiriesService } from './inquiries.service.js';
 export class InquiriesController {
   constructor(private readonly service: InquiriesService) {}
 
+  // Signed in, it goes on their account; a visitor can send one too.
   @Public()
+  @UseGuards(OptionalJwtGuard)
   @Post()
   @ApiOperation({ summary: 'Submit an inquiry (public or authenticated)' })
-  create(
-    @Body() dto: CreateInquiryDto,
-    @Query('userId') userId?: string,
-  ) {
-    // userId passed optionally when user is logged in but we use @Public for guests
-    return this.service.create(dto, userId);
+  create(@Body() dto: CreateInquiryDto, @CurrentUser() user: User | null) {
+    return this.service.create(dto, customerId(user));
   }
 
   @Get()
@@ -47,10 +47,10 @@ export class InquiriesController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Authenticated user: list own inquiries' })
   findMine(
-    @CurrentUser() user: { id: string },
+    @CurrentUser() user: User,
     @Query() pagination: PaginationDto,
   ) {
-    return this.service.findMine(user.id, pagination);
+    return this.service.findMine(user, pagination);
   }
 
   @Get('developer')

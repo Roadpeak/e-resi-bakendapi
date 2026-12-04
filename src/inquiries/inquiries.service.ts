@@ -7,7 +7,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InquiryStatus, UserRole } from '@prisma/client';
+import { InquiryStatus, UserRole, type User } from '@prisma/client';
+import { claimByEmail } from '../common/customer.js';
 import { creditedAgent } from '../agents/agent-scope.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
@@ -208,7 +209,9 @@ export class InquiriesService {
 
   // ─── User: my own inquiries ───────────────────────────────────────────────
 
-  async findMine(userId: string, pagination: PaginationDto) {
+  async findMine(user: User, pagination: PaginationDto) {
+    await claimByEmail(this.prisma, user, 'inquiry');
+    const userId = user.id;
     const [data, total] = await Promise.all([
       this.prisma.inquiry.findMany({
         where: { userId },

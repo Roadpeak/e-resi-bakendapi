@@ -131,6 +131,8 @@ export class ReservationsService {
         orderBy: { createdAt: 'desc' },
         include: {
           unit: { include: { property: { select: { slug: true, name: true, heroImageUrl: true } } } },
+          // Set when the home was reserved to rent, not to buy.
+          rentUnit: { select: { pricePerMonth: true, currency: true, rentListing: { select: { slug: true, name: true, heroImageUrl: true } } } },
           // Originals only — a signed re-upload rides along under the
           // document it answers, not as a second top-level row.
           documents: { where: { parentId: null }, include: { signedVersions: true } },

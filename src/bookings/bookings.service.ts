@@ -2,7 +2,8 @@ import { ManagedMailService } from '../managed-listings/managed-mail.service.js'
 import { managedRentalsWhere, rentalManager } from '../rent-listings/rental-manager.js';
 import { ownerUserId, PRIVATE_DEVELOPER, PRIVATE_AGENT, PRIVATE_PROPERTY } from '../properties/property-owner.js';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import { BookingStatus, UserRole } from '@prisma/client';
+import { BookingStatus, UserRole, type Booking, type User } from '@prisma/client';
+import { claimByEmail } from '../common/customer.js';
 import { creditedAgent } from '../agents/agent-scope.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
@@ -163,14 +164,19 @@ export class BookingsService {
 
   // ─── User: my bookings ────────────────────────────────────────────────────
 
-  async findMine(userId: string, pagination: PaginationDto) {
+  async findMine(user: User, pagination: PaginationDto) {
+    await claimByEmail(this.prisma, user, 'booking');
+    const userId = user.id;
     const [data, total] = await Promise.all([
       this.prisma.booking.findMany({
         where: { userId },
         skip: pagination.skip,
         take: pagination.limit ?? 20,
         orderBy: { date: 'desc' },
-        include: { property: { select: { slug: true, name: true, heroImageUrl: true, city: true } } },
+        include: {
+          property: { select: { id: true, slug: true, name: true, heroImageUrl: true, neighborhood: true, city: true } },
+          rentListing: { select: { id: true, slug: true, name: true, heroImageUrl: true, neighborhood: true, city: true } },
+        },
       }),
       this.prisma.booking.count({ where: { userId } }),
     ]);
@@ -338,7 +344,26 @@ export class BookingsService {
 
     if (!isOwner && !runs && !isAdmin) throw new ForbiddenException('Access denied');
     if (booking.status === BookingStatus.CANCELLED) throw new ForbiddenException('Booking already cancelled');
+    if (isOwner && booking.status !== BookingStatus.PENDING && booking.status !== BookingStatus.CONFIRMED) {
+      throw new BadRequestException('This viewing has already happened');
+    }
 
-    return this.prisma.booking.update({ where: { id }, data: { status: BookingStatus.CANCELLED } });
+    const cancelled = await this.prisma.booking.update({ where: { id }, data: { status: BookingStatus.CANCELLED } });
+    if (isOwner) await this.tellHostCancelled(booking);
+    return cancelled;
+  }
+
+  /** Whoever was going to show the home should not turn up for nothing. */
+  private async tellHostCancelled(b: Booking & { property: (Parameters<typeof ownerUserId>[0] & { name: string; listedByAgentId: string | null }) | null }) {
+    const manager = b.rentListingId ? await rentalManager(this.prisma, b.rentListingId) : null;
+    const host = manager?.userId ?? ownerUserId(b.property);
+    if (!host) return;
+    await this.events.newLeadForDeveloper(host, {
+      type: 'GENERAL',
+      title: `Viewing cancelled: ${b.name}`,
+      body: `${b.name} cancelled their viewing of ${manager?.name ?? b.property?.name ?? 'your listing'} on ${b.date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} at ${b.time}.`,
+      resourceId: b.id,
+      resourceType: 'Booking',
+    }, manager?.agent || (!manager && b.property?.listedByAgentId) ? '/agent/leads' : undefined);
   }
 }
