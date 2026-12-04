@@ -22,6 +22,9 @@ const CATEGORY_LABEL: Record<string, string> = {
   OTHER: 'Other',
 };
 
+/** A conversation quiet for this long gets a fresh "we have it" when they write again. */
+const QUIET_MS = 6 * 60 * 60 * 1000;
+
 const messageOrder = { orderBy: { createdAt: 'asc' as const } };
 
 /**
@@ -54,6 +57,7 @@ export class SupportService {
       || this.subjectFrom(dto.message)
       || CATEGORY_LABEL[dto.category ?? 'ENQUIRY'];
 
+    const now = new Date();
     const thread = await this.prisma.supportThread.create({
       data: {
         userId: actor?.id ?? null,
@@ -66,7 +70,10 @@ export class SupportService {
         accessToken: randomBytes(24).toString('base64url'),
         pageUrl: dto.pageUrl ?? null,
         messages: {
-          create: { body: dto.message, authorId: who.authorId, authorName: who.name },
+          create: [
+            { body: dto.message, authorId: who.authorId, authorName: who.name, createdAt: now },
+            ...this.automatic(this.welcome(who, !!actor), now),
+          ],
         },
       },
       include: { messages: messageOrder },
@@ -82,7 +89,7 @@ export class SupportService {
       where: { userId: actor.id },
       orderBy: { lastMessageAt: 'desc' },
       take: 100,
-      include: { messages: { orderBy: { createdAt: 'desc' }, take: 1 } },
+      include: { messages: { where: { automatic: false }, orderBy: { createdAt: 'desc' }, take: 1 } },
     });
     return threads.map(({ messages, accessToken: _t, adminUnread: _a, ...t }) => ({
       ...t,
@@ -108,14 +115,21 @@ export class SupportService {
       ? this.displayName(actor)
       : thread.name;
 
+    const now = new Date();
+    const cold = thread.status === 'RESOLVED' || now.getTime() - thread.lastMessageAt.getTime() > QUIET_MS;
+
     await this.prisma.$transaction([
-      this.prisma.supportMessage.create({
-        data: { threadId: id, body, authorId: actor?.id ?? null, authorName },
+      this.prisma.supportMessage.createMany({
+        data: [
+          { threadId: id, body, authorId: actor?.id ?? null, authorName, createdAt: now },
+          ...this.automatic(cold ? ['Thanks, we have your new message. We are letting the team know.'] : [], now)
+            .map((m) => ({ ...m, threadId: id })),
+        ],
       }),
       this.prisma.supportThread.update({
         where: { id },
         // A new message reopens a resolved conversation.
-        data: { lastMessageAt: new Date(), adminUnread: true, userUnread: false, status: 'OPEN' },
+        data: { lastMessageAt: now, adminUnread: true, userUnread: false, status: 'OPEN' },
       }),
     ]);
 
@@ -146,7 +160,7 @@ export class SupportService {
         { email: { contains: q, mode: 'insensitive' } },
         { phone: { contains: q } },
         { subject: { contains: q, mode: 'insensitive' } },
-        { messages: { some: { body: { contains: q, mode: 'insensitive' } } } },
+        { messages: { some: { automatic: false, body: { contains: q, mode: 'insensitive' } } } },
       ];
     }
 
@@ -157,8 +171,8 @@ export class SupportService {
         skip: (page - 1) * limit,
         take: limit,
         include: {
-          messages: { orderBy: { createdAt: 'desc' }, take: 1 },
-          _count: { select: { messages: true } },
+          messages: { where: { automatic: false }, orderBy: { createdAt: 'desc' }, take: 1 },
+          _count: { select: { messages: { where: { automatic: false } } } },
         },
       }),
       this.prisma.supportThread.count({ where }),
@@ -267,6 +281,26 @@ export class SupportService {
       throw new BadRequestException('Leave an email address or phone number so we can reply');
     }
     return { name: dto.name, email: dto.email?.toLowerCase() ?? null, phone: dto.phone ?? null, authorId: null };
+  }
+
+  /** What someone reads straight after writing in: it arrived, and how the answer will reach them. */
+  private welcome(who: { name: string; email: string | null; phone: string | null }, signedIn: boolean) {
+    const reach = signedIn
+      ? 'Their reply will appear here and in your notifications.'
+      : who.email
+        ? `Their reply will appear here, and we will email it to ${who.email}.`
+        : `Their reply will appear here, or they will contact you on ${who.phone}.`;
+    return [
+      `Hi ${who.name.split(' ')[0]}, thanks for writing. We have your message.`,
+      `We are connecting you with someone from our team, usually within a few hours. ${reach} You can leave this page, or add more details any time.`,
+    ];
+  }
+
+  /** Spaced a moment apart, so they always sort after the message they answer. */
+  private automatic(bodies: string[], after: Date) {
+    return bodies.map((body, i) => ({
+      body, fromAdmin: true, automatic: true, authorName: 'e-resi', createdAt: new Date(after.getTime() + (i + 1) * 10),
+    }));
   }
 
   private displayName(actor: NonNullable<SupportActor>) {

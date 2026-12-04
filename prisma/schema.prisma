@@ -2713,6 +2713,8 @@ model SupportMessage {
   threadId   String
   thread     SupportThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
   fromAdmin  Boolean       @default(false)
+  /// Sent by the site itself, not a person on the team. Always fromAdmin too.
+  automatic  Boolean       @default(false)
   authorId   String?
   author     User?         @relation("SupportMessageAuthor", fields: [authorId], references: [id], onDelete: SetNull)
   /// Display name at the time of writing (staff write as themselves).
