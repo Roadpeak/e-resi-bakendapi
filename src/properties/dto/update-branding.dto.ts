@@ -30,7 +30,7 @@ export const TEMPLATE_KEYS = [
   'FRAME', 'PRESTIGE', 'GALLERY', 'ATELIER', 'HORIZON', 'SKYLINE', 'NOIR',
   'RIVOS', 'HOMEVIA', 'AUREVANT', 'REAL', 'LUXIQ', 'RENOVATE', 'ACSAPTI',
 ] as const;
-export const HERO_STYLE_KEYS = ['CINEMATIC', 'SPLIT', 'MINIMAL'] as const;
+export const HERO_STYLE_KEYS = ['PHOTOS', 'CINEMATIC', 'SPLIT', 'MINIMAL'] as const;
 export const NAVBAR_STYLE_KEYS = ['SOLID', 'FLOATING'] as const;
 export const NAVBAR_THEME_KEYS = ['LIGHT', 'DARK', 'BRAND'] as const;
 
