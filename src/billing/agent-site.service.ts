@@ -9,6 +9,7 @@ import { isApexDomain } from '../domains/domains.service.js';
 import {
   isReservedDomain, normaliseDomain, normaliseSubdomain, subdomainProblem,
 } from '../properties/custom-domain.js';
+import { agentSiteUrl } from '../agents/agent-site-url.js';
 import { InvoicesService } from './invoices.service.js';
 import { AgentTemplatesService, normaliseSections } from './agent-templates.service.js';
 import { AgentSiteContentService } from './agent-site-content.service.js';
@@ -77,11 +78,6 @@ export class AgentSiteService implements OnModuleInit {
     return a;
   }
 
-  private publicUrl(a: { siteHandle: string | null; siteActivatedAt: Date | null; siteCustomDomain: string | null; siteDomainStatus: string | null }) {
-    if (a.siteCustomDomain && a.siteDomainStatus === 'ACTIVE') return `https://${a.siteCustomDomain}`;
-    if (a.siteHandle && a.siteActivatedAt) return `https://${a.siteHandle}.e-resi.com`;
-    return null;
-  }
 
   /** Everything the agent's Website page shows. */
   async mine(userId: string) {
@@ -106,7 +102,7 @@ export class AgentSiteService implements OnModuleInit {
         cnameTarget: this.cf.enabled ? this.cf.saasTarget : null,
         apex: a.siteCustomDomain ? isApexDomain(a.siteCustomDomain) : null,
       },
-      url: this.publicUrl(a),
+      url: agentSiteUrl(a),
       previewPath: `/site/agent/${a.id}`,
     };
   }
@@ -449,7 +445,7 @@ export class AgentSiteService implements OnModuleInit {
     const listings = [...own.map((p) => card(p, 'OWN')), ...partnered.map((p) => card(p, 'PARTNER'))];
     return {
       agent: profile,
-      url: this.publicUrl({ siteHandle, siteActivatedAt, siteCustomDomain, siteDomainStatus }),
+      url: agentSiteUrl({ siteHandle, siteActivatedAt, siteCustomDomain, siteDomainStatus }),
       template: templateOverride ?? await this.templates.effectiveTemplate(a.id, siteTemplate),
       sections: normaliseSections(siteSections),
       // Figures templates can show without the agent typing anything in.

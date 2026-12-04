@@ -1,3 +1,4 @@
+import { agentSiteUrl } from './agent-site-url.js';
 import {
   BadRequestException,
   ForbiddenException,
@@ -428,11 +429,11 @@ export class AgentsService {
 
     const listed = await this.prisma.agentProfile.findFirst({
       where: { id, kybStatus: KybStatus.APPROVED, isListed: true },
-      select: { id: true },
+      select: { siteHandle: true, siteActivatedAt: true, siteCustomDomain: true, siteDomainStatus: true },
     });
     if (!listed) throw new NotFoundException('Agent not found');
 
-    return { ...profile, badges: badgesFor(profile) };
+    return { ...profile, badges: badgesFor(profile), siteUrl: agentSiteUrl(listed) };
   }
 
   /**
