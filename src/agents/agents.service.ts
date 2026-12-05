@@ -200,7 +200,7 @@ export class AgentsService {
         take: pagination.limit ?? 20,
         orderBy: [{ kybStatus: 'asc' }, { createdAt: 'desc' }],
         include: {
-          user: { select: { firstName: true, lastName: true, email: true, phone: true } },
+          user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
         },
       }),
       this.prisma.agentProfile.count({ where }),
@@ -212,7 +212,7 @@ export class AgentsService {
     const profile = await this.prisma.agentProfile.findUnique({
       where: { id },
       include: {
-        user: { select: { firstName: true, lastName: true, email: true, phone: true } },
+        user: { select: { id: true, firstName: true, lastName: true, email: true, phone: true } },
       },
     });
     if (!profile) throw new NotFoundException('Agent not found');

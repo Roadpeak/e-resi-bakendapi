@@ -30,6 +30,9 @@ export class AdminUsersService {
           { email: { contains: filters.q, mode: 'insensitive' as const } },
           { firstName: { contains: filters.q, mode: 'insensitive' as const } },
           { lastName: { contains: filters.q, mode: 'insensitive' as const } },
+          { phone: { contains: filters.q.replace(/\s+/g, '') } },
+          { agentProfile: { displayName: { contains: filters.q, mode: 'insensitive' as const } } },
+          { developerProfile: { companyName: { contains: filters.q, mode: 'insensitive' as const } } },
         ],
       }),
     };
@@ -55,6 +58,7 @@ export class AdminUsersService {
           lastLoginAt: true,
           createdAt: true,
           developerProfile: { select: { id: true, companyName: true, kybStatus: true } },
+          agentProfile: { select: { id: true, displayName: true } },
         },
       }),
       this.prisma.user.count({ where }),
@@ -161,9 +165,12 @@ export class AdminUsersService {
       }),
       this.prisma.siteVisit.count({ where: { userId: id } }),
     ]);
+    // Enquiries sent before they signed up carry only their email.
+    const inquiryCount = await this.prisma.inquiry.count({ where: { OR: [{ userId: id }, { email: { equals: user.email, mode: 'insensitive' } }] } });
 
     return {
       ...user,
+      _count: { ...user._count, inquiries: inquiryCount },
       activity: {
         reservations, bookings, inquiries, invoices, payments, saved, support, visits,
         didActions, onActions, properties, rentListings,
