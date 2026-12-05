@@ -17,6 +17,77 @@ export class AdminPropertiesService {
     @Inject(forwardRef(() => ListingPlanService)) private readonly listingPlans: ListingPlanService,
   ) {}
 
+  /**
+   * One property as the admin property page shows it: who is behind it, what
+   * is in it, what it has (tours, media) and the latest leads and money.
+   */
+  async detail(slug: string) {
+    const property = await this.prisma.property.findUnique({
+      where: { slug },
+      select: {
+        id: true, slug: true, name: true, tagline: true, category: true, status: true, heroImageUrl: true,
+        addressLine: true, neighborhood: true, city: true, county: true, latitude: true, longitude: true,
+        priceFrom: true, priceTo: true, currency: true, completionDate: true, isFeatured: true,
+        hasCinematicTour: true, has3DTour: true, hasVRTour: true, templateKey: true,
+        customDomain: true, subdomain: true, domainStatus: true, whiteLabel: true,
+        listingPlan: true, listingPlanOverride: true, listingPaidThrough: true, listingGraceEndsAt: true,
+        reviewNotes: true, reviewedAt: true, createdAt: true, updatedAt: true,
+        developerName: true, marketingAuthorityConfirmed: true, mandateDocUrl: true,
+        developer: { select: { id: true, companyName: true, logoUrl: true, kybStatus: true, user: { select: { id: true, email: true, firstName: true, lastName: true, phone: true } } } },
+        listedByAgent: { select: { id: true, displayName: true, kind: true, kybStatus: true, userId: true, photoUrl: true, logoUrl: true } },
+        managed: { select: { id: true, status: true, ownerName: true, email: true, phone: true, openCount: true, transferredAt: true } },
+        unitTypes: {
+          orderBy: { order: 'asc' },
+          select: { id: true, name: true, bedrooms: true, sqm: true, priceFrom: true, priceTo: true, availableCount: true, reservedCount: true, soldCount: true, _count: { select: { units: true } } },
+        },
+        _count: {
+          select: {
+            units: true, media: true, inquiries: true, bookings: true, savedBy: true, reels: true, rentListings: true,
+            documents: true, constructionUpdates: true, cinematicScenes: true, tourSections3D: true, tourScenesVR: true,
+            digitalTwins: true, floorPlans: true, invoices: true,
+          },
+        },
+      },
+    });
+    if (!property) throw new NotFoundException('Property not found');
+
+    const take = 8;
+    const since = new Date(Date.now() - 30 * 86_400_000);
+    const who = { select: { id: true, firstName: true, lastName: true, email: true } };
+    const [unitStatus, inquiries, bookings, reservations, invoices, audit, visits30, visitors30] = await Promise.all([
+      this.prisma.unit.groupBy({ by: ['status'], where: { propertyId: property.id }, _count: { _all: true } }),
+      this.prisma.inquiry.findMany({
+        where: { propertyId: property.id }, take, orderBy: { createdAt: 'desc' },
+        select: { id: true, name: true, email: true, message: true, status: true, createdAt: true, userId: true },
+      }),
+      this.prisma.booking.findMany({
+        where: { propertyId: property.id }, take, orderBy: { createdAt: 'desc' },
+        select: { id: true, name: true, date: true, time: true, type: true, status: true, createdAt: true, userId: true },
+      }),
+      this.prisma.reservation.findMany({
+        where: { unit: { propertyId: property.id } }, take, orderBy: { createdAt: 'desc' },
+        select: { id: true, stage: true, createdAt: true, unit: { select: { name: true } }, user: who },
+      }),
+      this.prisma.invoice.findMany({
+        where: { propertyId: property.id }, take, orderBy: { createdAt: 'desc' },
+        select: { id: true, number: true, kind: true, status: true, total: true, currency: true, createdAt: true },
+      }),
+      this.prisma.auditLog.findMany({
+        where: { targetId: { in: [property.id, property.slug] } }, take: 12, orderBy: { createdAt: 'desc' },
+        select: { id: true, action: true, summary: true, createdAt: true, actor: { select: { firstName: true, lastName: true } } },
+      }),
+      this.prisma.siteVisit.count({ where: { propertyId: property.id, createdAt: { gte: since } } }),
+      this.prisma.siteVisit.findMany({ where: { propertyId: property.id, createdAt: { gte: since } }, distinct: ['visitorId'], select: { visitorId: true } }).then((r) => r.length),
+    ]);
+
+    return {
+      ...property,
+      units: Object.fromEntries(unitStatus.map((u) => [u.status, u._count._all])),
+      recent: { inquiries, bookings, reservations, invoices, audit },
+      traffic: { visits30, visitors30 },
+    };
+  }
+
   async list(
     pagination: PaginationDto,
     filters: { status?: PropertyStatus; developerId?: string; q?: string } = {},

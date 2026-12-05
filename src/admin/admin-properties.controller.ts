@@ -73,6 +73,12 @@ export class AdminPropertiesController {
     return this.service.list(pagination as PaginationDto, { status, developerId, q });
   }
 
+  @Get(':slug')
+  @ApiOperation({ summary: 'Admin: one property with its owner, homes, leads, money and history' })
+  detail(@Param('slug') slug: string) {
+    return this.service.detail(slug);
+  }
+
   @Patch(':slug/review')
   @ApiOperation({ summary: 'Admin: approve or reject a submitted listing' })
   async review(

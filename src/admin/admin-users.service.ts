@@ -71,31 +71,104 @@ export class AdminUsersService {
     };
   }
 
+  /**
+   * Everything the admin user page shows: the account, the business behind it
+   * and the latest of what they have done. Each list is short and newest first.
+   */
   async detail(id: string) {
     const user = await this.prisma.user.findUnique({
       where: { id },
       select: {
-        id: true,
-        email: true,
-        firstName: true,
-        lastName: true,
-        role: true,
-        phone: true,
-        avatarUrl: true,
-        emailVerified: true,
-        isActive: true,
-        suspendedAt: true,
-        suspendedReason: true,
-        lastLoginAt: true,
-        createdAt: true,
+        id: true, email: true, firstName: true, lastName: true, role: true, phone: true, avatarUrl: true,
+        emailVerified: true, phoneVerified: true, oauthProvider: true, isActive: true,
+        suspendedAt: true, suspendedReason: true, lastLoginAt: true, createdAt: true,
         developerProfile: true,
+        agentProfile: { select: { id: true, displayName: true, kind: true, kybStatus: true, photoUrl: true, logoUrl: true, isListed: true } },
+        staffMembership: { select: { status: true, pages: true, developer: { select: { id: true, companyName: true } }, agent: { select: { id: true, displayName: true } } } },
         _count: {
-          select: { reservations: true, savedProperties: true, payments: true },
+          select: {
+            reservations: true, savedProperties: true, payments: true, inquiries: true, bookings: true,
+            invoices: true, supportThreads: true, reels: true, serviceRequests: true,
+          },
         },
       },
     });
     if (!user) throw new NotFoundException('User not found');
-    return user;
+
+    const take = 8;
+    const place = { select: { id: true, name: true, slug: true } };
+    const listings = {
+      id: true, name: true, slug: true, status: true, heroImageUrl: true, city: true, neighborhood: true, createdAt: true,
+    } as const;
+    const [
+      reservations, bookings, inquiries, invoices, payments, saved, support, didActions, onActions,
+      properties, rentListings, visits,
+    ] = await Promise.all([
+      this.prisma.reservation.findMany({
+        where: { userId: id }, take, orderBy: { createdAt: 'desc' },
+        select: { id: true, stage: true, createdAt: true, expiresAt: true, unit: { select: { name: true, property: place } } },
+      }),
+      this.prisma.booking.findMany({
+        where: { userId: id }, take, orderBy: { createdAt: 'desc' },
+        select: { id: true, date: true, time: true, type: true, status: true, createdAt: true, property: place, rentListing: place },
+      }),
+      this.prisma.inquiry.findMany({
+        where: { OR: [{ userId: id }, { email: { equals: user.email, mode: 'insensitive' } }] }, take, orderBy: { createdAt: 'desc' },
+        select: { id: true, message: true, status: true, createdAt: true, property: place, rentListing: place },
+      }),
+      this.prisma.invoice.findMany({
+        where: { userId: id }, take, orderBy: { createdAt: 'desc' },
+        select: { id: true, number: true, kind: true, status: true, total: true, currency: true, createdAt: true, paidAt: true },
+      }),
+      this.prisma.payment.findMany({
+        where: { userId: id }, take, orderBy: { createdAt: 'desc' },
+        select: { id: true, amount: true, currency: true, method: true, status: true, reference: true, createdAt: true },
+      }),
+      this.prisma.savedProperty.findMany({
+        where: { userId: id }, take, orderBy: { createdAt: 'desc' },
+        select: { createdAt: true, property: { select: { id: true, name: true, slug: true, heroImageUrl: true } } },
+      }),
+      this.prisma.supportThread.findMany({
+        where: { userId: id }, take: 5, orderBy: { lastMessageAt: 'desc' },
+        select: { id: true, subject: true, status: true, category: true, lastMessageAt: true },
+      }),
+      this.prisma.auditLog.findMany({
+        where: { actorId: id }, take: 10, orderBy: { createdAt: 'desc' },
+        select: { id: true, action: true, summary: true, createdAt: true },
+      }),
+      this.prisma.auditLog.findMany({
+        where: { targetId: id }, take: 10, orderBy: { createdAt: 'desc' },
+        select: { id: true, action: true, summary: true, createdAt: true, actor: { select: { firstName: true, lastName: true } } },
+      }),
+      this.prisma.property.findMany({
+        where: {
+          OR: [
+            ...(user.developerProfile ? [{ developerId: user.developerProfile.id }] : []),
+            ...(user.agentProfile ? [{ listedByAgentId: user.agentProfile.id }] : []),
+          ],
+        },
+        take: 12, orderBy: { createdAt: 'desc' }, select: listings,
+      }).then((r) => (user.developerProfile || user.agentProfile ? r : [])),
+      this.prisma.rentListing.findMany({
+        where: {
+          OR: [
+            { ownerId: id },
+            ...(user.developerProfile ? [{ developerId: user.developerProfile.id }] : []),
+            ...(user.agentProfile ? [{ listedByAgentId: user.agentProfile.id }, { managingAgentId: user.agentProfile.id }] : []),
+          ],
+        },
+        take: 12, orderBy: { createdAt: 'desc' }, select: listings,
+      }),
+      this.prisma.siteVisit.count({ where: { userId: id } }),
+    ]);
+
+    return {
+      ...user,
+      activity: {
+        reservations, bookings, inquiries, invoices, payments, saved, support, visits,
+        didActions, onActions, properties, rentListings,
+      },
+    };
   }
 
   async setSuspended(id: string, suspended: boolean, reason?: string) {
