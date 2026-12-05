@@ -9,7 +9,7 @@ export const ADMIN_PAGES = [
   'properties', 'listings', 'rentals', 'reels', 'neighbourhoods',
   'billing', 'invoices', 'listing-fees', 'agent-fees', 'listing-plans', 'pricing',
   'production', 'services', 'homepage', 'agent-templates',
-  'analytics', 'traffic', 'audit', 'support', 'notifications', 'system', 'team',
+  'analytics', 'traffic', 'audit', 'support', 'notifications', 'comms', 'system', 'team',
 ] as const;
 export type AdminPage = (typeof ADMIN_PAGES)[number];
 
@@ -20,7 +20,7 @@ export const ADMIN_ROLES: Record<string, { label: string; pages: AdminPage[] | '
   SUPPORT: { label: 'Support', pages: ['users', 'developers', 'agents', 'rentals', 'support', 'notifications'] },
   FINANCE: { label: 'Finance', pages: ['billing', 'invoices', 'listing-fees', 'agent-fees', 'listing-plans', 'pricing', 'services', 'analytics'] },
   CONTENT: { label: 'Content', pages: ['properties', 'listings', 'reels', 'neighbourhoods', 'homepage', 'agent-templates'] },
-  GROWTH: { label: 'Growth', pages: ['invites', 'developers', 'agents', 'analytics', 'traffic'] },
+  GROWTH: { label: 'Growth', pages: ['invites', 'developers', 'agents', 'analytics', 'traffic', 'comms'] },
   CUSTOM: { label: 'Custom', pages: [] },
 };
 
@@ -31,6 +31,7 @@ export const ADMIN_ROLES: Record<string, { label: string; pages: AdminPage[] | '
 const ROUTES: [string, (AdminPage | '*')[]][] = [
   ['admin/overview', ['*']], ['admin/trends', ['*']], ['admin/attention', ['*']],
   ['admin/team', ['team']],
+  ['admin/comms', ['comms']],
   ['admin/support/unread', ['*']], ['admin/support', ['support']],
   ['admin/traffic', ['traffic', 'analytics', 'users']],
   ['admin/audit', ['audit']],

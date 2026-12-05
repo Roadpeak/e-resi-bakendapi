@@ -3277,3 +3277,101 @@ model AdminMember {
 
   @@index([status])
 }
+
+/// Someone to email who may not have an e-resi account: imported lists, event sign-ups, leads.
+model MarketingContact {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  name      String?
+  phone     String?
+  company   String?
+  tags      String[]
+  source    String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([createdAt])
+}
+
+/// Emails that asked not to get marketing email. Checked on every marketing send.
+model EmailSuppression {
+  email     String   @id
+  reason    String?
+  createdAt DateTime @default(now())
+}
+
+/// A reusable email for one purpose (welcome, verification nudge, launch...).
+model EmailTemplate {
+  id          String   @id @default(cuid())
+  /// Set on the ready-made ones, so they are added once and can be reset.
+  key         String?  @unique
+  name        String
+  purpose     String
+  /// MARKETING honours unsubscribes; NOTICE is an account or service message.
+  kind        String   @default("MARKETING")
+  subject     String
+  preheader   String?
+  heading     String
+  body        String
+  ctaLabel    String?
+  ctaUrl      String?
+  imageUrl    String?
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+/// One email sent (or to be sent) to an audience.
+model EmailCampaign {
+  id            String           @id @default(cuid())
+  name          String
+  kind          String           @default("MARKETING")
+  templateId    String?
+  subject       String
+  preheader     String?
+  heading       String
+  body          String
+  ctaLabel      String?
+  ctaUrl        String?
+  imageUrl      String?
+  audience      Json
+  /// DRAFT, SCHEDULED, SENDING, SENT or CANCELLED.
+  status        String           @default("DRAFT")
+  scheduledAt   DateTime?
+  startedAt     DateTime?
+  sentAt        DateTime?
+  total         Int              @default(0)
+  sent          Int              @default(0)
+  failed        Int              @default(0)
+  skipped       Int              @default(0)
+  opened        Int              @default(0)
+  clicked       Int              @default(0)
+  createdById   String?
+  createdByName String?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  recipients    EmailRecipient[]
+
+  @@index([status, scheduledAt])
+  @@index([createdAt])
+}
+
+model EmailRecipient {
+  id         String        @id @default(cuid())
+  campaignId String
+  campaign   EmailCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  email      String
+  name       String?
+  userId     String?
+  /// Where they came from: USER, CONTACT, OWNER, INVITE or MANUAL.
+  source     String
+  /// QUEUED, SENT, FAILED or SKIPPED.
+  status     String        @default("QUEUED")
+  error      String?
+  sentAt     DateTime?
+  openedAt   DateTime?
+  clickedAt  DateTime?
+
+  @@unique([campaignId, email])
+  @@index([campaignId, status])
+}

@@ -105,4 +105,9 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get managedListing() { return prismaInstance.managedListing; }
   get managedListingEmail() { return prismaInstance.managedListingEmail; }
   get adminMember() { return prismaInstance.adminMember; }
+  get marketingContact() { return prismaInstance.marketingContact; }
+  get emailSuppression() { return prismaInstance.emailSuppression; }
+  get emailTemplate() { return prismaInstance.emailTemplate; }
+  get emailCampaign() { return prismaInstance.emailCampaign; }
+  get emailRecipient() { return prismaInstance.emailRecipient; }
 }

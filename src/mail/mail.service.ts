@@ -276,6 +276,11 @@ export class MailService {
     }
   }
 
+  /** A finished email from the admin email tool. Throws, so the caller can record why. */
+  async sendPrepared(args: { to: string; subject: string; html: string; text: string; headers?: Record<string, string> }): Promise<void> {
+    await this.dispatch(args);
+  }
+
   /** Update to the owner of a listing the team runs for them. Never throws. */
   async sendListingUpdate(to: string, subject: string, p: ListingUpdateParams): Promise<boolean> {
     try {
