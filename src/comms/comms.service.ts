@@ -57,7 +57,9 @@ export class CommsService implements OnModuleInit {
     private readonly audit: AuditService,
     config: ConfigService,
   ) {
-    this.api = `${config.get<string>('API_PUBLIC_URL', 'http://localhost:4000').replace(/\/$/, '')}/api`;
+    // Links in emails must reach the live API, even where API_PUBLIC_URL is not set.
+    const base = config.get<string>('API_PUBLIC_URL') || (config.get<string>('NODE_ENV') === 'production' ? 'https://api.e-resi.com' : 'http://localhost:4000');
+    this.api = `${base.replace(/\/$/, '')}/api`;
     this.app = resolveAppUrl(config);
     this.secret = config.get<string>('JWT_SECRET', 'comms');
   }
