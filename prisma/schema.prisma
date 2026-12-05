@@ -342,6 +342,8 @@ model User {
   partnerInvite         PartnerInvite?        @relation("PartnerInviteSignup")
 
   managedListingsCreated ManagedListing[] @relation("ManagedListingCreator")
+  /// Set for e-resi team members with limited admin pages. Admins without one have every page.
+  adminMembership        AdminMember?     @relation("AdminMembership")
 
   @@index([email])
   @@index([role])
@@ -3251,4 +3253,27 @@ model ManagedListingEmail {
   createdAt DateTime       @default(now())
 
   @@index([listingId, kind, createdAt])
+}
+
+/// A member of the e-resi admin team: what they are called (role) and the
+/// admin pages they may open. Admins without a row (the founders) have every
+/// page; role OWNER also has every page, including the team.
+model AdminMember {
+  id              String      @id @default(cuid())
+  userId          String?     @unique
+  user            User?       @relation("AdminMembership", fields: [userId], references: [id], onDelete: SetNull)
+  email           String      @unique
+  name            String?
+  /// OWNER, OPERATIONS, SUPPORT, FINANCE, CONTENT, GROWTH or CUSTOM.
+  role            String
+  pages           String[]
+  status          StaffStatus @default(INVITED)
+  inviteToken     String?     @unique
+  inviteExpiresAt DateTime?
+  invitedById     String?
+  invitedByName   String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([status])
 }

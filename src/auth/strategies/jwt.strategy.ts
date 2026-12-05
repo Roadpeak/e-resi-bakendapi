@@ -54,6 +54,14 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       };
     }
 
+    // e-resi's own team: an invited admin carries the pages they were given.
+    if (user.role === 'ADMIN') {
+      const member = await this.prisma.adminMember.findUnique({ where: { userId: user.id }, select: { status: true, role: true, pages: true } });
+      if (member && member.status !== 'ACTIVE') throw new UnauthorizedException('Access revoked');
+      const adminAccess = !member || member.role === 'OWNER' ? { full: true as const } : { full: false as const, role: member.role, pages: member.pages };
+      return { ...user, adminAccess };
+    }
+
     return user;
   }
 }

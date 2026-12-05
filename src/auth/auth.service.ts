@@ -218,7 +218,7 @@ export class AuthService {
     const base = { ...this.sanitize(user), profileImageUrl: await this.profileImage(user.id, user.avatarUrl) };
     const shaped = membership?.status === 'ACTIVE'
       ? { ...base, isStaff: true, staffPages: membership.pages }
-      : base;
+      : { ...base, ...(await this.adminAccessOf(user)) };
 
     return { accessToken: this.signAccess(user), user: shaped };
   }
@@ -484,7 +484,15 @@ export class AuthService {
         staffPages: staff.pages,
       };
     }
-    return safe;
+    return { ...safe, ...(await this.adminAccessOf(user)) };
+  }
+
+  /** For admins: their team role and pages, or nothing for full access. */
+  private async adminAccessOf(user: { id: string; role: string }) {
+    if (user.role !== 'ADMIN') return {};
+    const m = await this.prisma.adminMember.findUnique({ where: { userId: user.id }, select: { role: true, pages: true, status: true } });
+    if (!m || m.role === 'OWNER') return { adminRole: 'OWNER', adminPages: null };
+    return { adminRole: m.role, adminPages: m.pages };
   }
 
   // ─── Update Me ───────────────────────────────────────────────────────────────
