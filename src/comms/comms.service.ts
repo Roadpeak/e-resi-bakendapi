@@ -48,6 +48,10 @@ export class CommsService implements OnModuleInit {
   private readonly logger = new Logger(CommsService.name);
   private readonly api: string;
   private readonly app: string;
+  /** For the automatic emails, which share links, signing and tracking. */
+  get apiUrl() { return this.api; }
+  get appUrl() { return this.app; }
+  signId(id: string) { return this.sign(id); }
   private readonly secret: string;
   private readonly running = new Set<string>();
 
@@ -384,6 +388,13 @@ export class CommsService implements OnModuleInit {
     if (r.count) {
       const x = await this.prisma.emailRecipient.findUnique({ where: { id: rid }, select: { campaignId: true } });
       if (x) await this.prisma.emailCampaign.update({ where: { id: x.campaignId }, data: { opened: { increment: 1 } } });
+      return;
+    }
+    // An automatic email.
+    const a = await this.prisma.automationSend.updateMany({ where: { id: rid, openedAt: null }, data: { openedAt: new Date() } });
+    if (a.count) {
+      const x = await this.prisma.automationSend.findUnique({ where: { id: rid }, select: { automationId: true } });
+      if (x) await this.prisma.emailAutomation.update({ where: { id: x.automationId }, data: { opened: { increment: 1 } } });
     }
   }
 
@@ -391,7 +402,8 @@ export class CommsService implements OnModuleInit {
   async clicked(rid: string, sig: string, url: string): Promise<string | null> {
     if (!this.verify(rid, sig)) return null;
     const r = await this.prisma.emailRecipient.findUnique({ where: { id: rid }, include: { campaign: true } });
-    if (!r || !linksIn(r.campaign).includes(url)) return null;
+    if (!r) return this.clickedAutomatic(rid, url);
+    if (!linksIn(r.campaign).includes(url)) return null;
     if (!r.clickedAt) {
       await this.prisma.emailRecipient.update({ where: { id: rid }, data: { clickedAt: new Date(), openedAt: r.openedAt ?? new Date() } });
       await this.prisma.emailCampaign.update({ where: { id: r.campaignId }, data: { clicked: { increment: 1 }, ...(r.openedAt ? {} : { opened: { increment: 1 } }) } });
@@ -399,11 +411,24 @@ export class CommsService implements OnModuleInit {
     return url;
   }
 
+  private async clickedAutomatic(id: string, url: string) {
+    const a = await this.prisma.automationSend.findUnique({ where: { id } });
+    if (!a || !a.links.includes(url)) return null;
+    if (!a.clickedAt) {
+      await this.prisma.automationSend.update({ where: { id }, data: { clickedAt: new Date(), openedAt: a.openedAt ?? new Date() } });
+      await this.prisma.emailAutomation.update({ where: { id: a.automationId }, data: { clicked: { increment: 1 }, ...(a.openedAt ? {} : { opened: { increment: 1 } }) } });
+    }
+    return url;
+  }
+
   async unsubscribe(rid: string, sig: string) {
     if (!this.verify(rid, sig)) throw new BadRequestException('This link isn’t valid');
     const r = await this.prisma.emailRecipient.findUnique({ where: { id: rid }, select: { email: true, campaign: { select: { name: true } } } });
-    if (!r) throw new NotFoundException('This link isn’t valid');
-    await this.prisma.emailSuppression.upsert({ where: { email: r.email }, update: {}, create: { email: r.email, reason: `Unsubscribed from “${r.campaign.name}”` } });
-    return { email: r.email };
+    const a = r ? null : await this.prisma.automationSend.findUnique({ where: { id: rid }, select: { email: true, subject: true } });
+    const email = r?.email ?? a?.email;
+    if (!email) throw new NotFoundException('This link isn’t valid');
+    const reason = r ? `Unsubscribed from “${r.campaign.name}”` : `Unsubscribed from an automatic email (“${a!.subject.slice(0, 80)}”)`;
+    await this.prisma.emailSuppression.upsert({ where: { email }, update: {}, create: { email, reason } });
+    return { email };
   }
 }

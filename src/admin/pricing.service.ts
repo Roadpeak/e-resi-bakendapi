@@ -234,7 +234,7 @@ export class PricingService {
 
   async listSettings(group?: string) {
     return this.prisma.platformSetting.findMany({
-      where: group ? { group } : {},
+      where: group ? { group } : { group: { not: 'automations' } }, // Automatic emails have their own page.
       orderBy: [{ group: 'asc' }, { key: 'asc' }],
     });
   }

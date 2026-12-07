@@ -110,4 +110,6 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get emailTemplate() { return prismaInstance.emailTemplate; }
   get emailCampaign() { return prismaInstance.emailCampaign; }
   get emailRecipient() { return prismaInstance.emailRecipient; }
+  get emailAutomation() { return prismaInstance.emailAutomation; }
+  get automationSend() { return prismaInstance.automationSend; }
 }

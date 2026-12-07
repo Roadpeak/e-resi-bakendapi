@@ -8,16 +8,20 @@ export interface EmailParts {
   subject: string; preheader?: string | null; heading: string; body: string;
   ctaLabel?: string | null; ctaUrl?: string | null; imageUrl?: string | null;
 }
-export interface Person { firstName?: string | null; name?: string | null; company?: string | null; email: string }
+export interface Person {
+  firstName?: string | null; name?: string | null; company?: string | null; email: string;
+  /** Extra personal details for automatic emails ({{views}}, {{homes}}...). */
+  vars?: Record<string, string>;
+}
 
 const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** {{firstName}} and friends, with sensible stand-ins when unknown. */
+/** {{firstName}} and friends, with sensible stand-ins when unknown. Unknown names stay as typed. */
 export function fill(text: string, p: Person) {
   const name = (p.name ?? '').trim();
   const first = (p.firstName ?? '').trim() || name.split(/\s+/)[0] || 'there';
-  const vars: Record<string, string> = { firstName: first, name: name || first, company: (p.company ?? '').trim() || 'your company', email: p.email };
-  return text.replace(/\{\{\s*(firstName|name|company|email)\s*\}\}/g, (_, k: string) => vars[k]);
+  const vars: Record<string, string> = { ...p.vars, firstName: first, name: name || first, company: (p.company ?? '').trim() || 'your company', email: p.email };
+  return text.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k: string) => vars[k] ?? m);
 }
 
 const safeUrl = (u: string) => /^(https?:\/\/|mailto:|tel:)/i.test(u.trim());

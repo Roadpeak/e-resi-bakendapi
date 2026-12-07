@@ -304,6 +304,9 @@ model User {
   passwordResetToken  String?
   passwordResetExpiry DateTime?
   lastLoginAt         DateTime?
+  /// Last time they used e-resi signed in (login or a session refresh). Drives
+  /// "we haven't seen you" emails; lastLoginAt alone misses people who stay signed in.
+  lastSeenAt          DateTime?
   createdAt           DateTime         @default(now())
   updatedAt           DateTime         @updatedAt
 
@@ -347,6 +350,7 @@ model User {
 
   @@index([email])
   @@index([role])
+  @@index([lastSeenAt])
 }
 
 enum LinkedMethodType {
@@ -3374,4 +3378,54 @@ model EmailRecipient {
 
   @@unique([campaignId, email])
   @@index([campaignId, status])
+}
+
+/// An automatic, personal email e-resi sends on its own when someone fits it
+/// (away for a while, unanswered enquiries, a good week...). One row per kind;
+/// the rules live in code, the words are editable in admin.
+model EmailAutomation {
+  id           String   @id @default(cuid())
+  key          String   @unique
+  enabled      Boolean  @default(true)
+  subject      String
+  preheader    String?
+  heading      String
+  body         String
+  ctaLabel     String?
+  /// Null uses the link the rule picks for that person.
+  ctaUrl       String?
+  /// Don't send this one to the same person again within this many days.
+  cooldownDays Int
+  /// Most times one person ever gets it; null means no limit.
+  maxPerPerson Int?
+  sent         Int      @default(0)
+  opened       Int      @default(0)
+  clicked      Int      @default(0)
+  updatedAt    DateTime @updatedAt
+  sends        AutomationSend[]
+}
+
+/// One automatic email to one person.
+model AutomationSend {
+  id           String          @id @default(cuid())
+  automationId String
+  automation   EmailAutomation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  userId       String
+  email        String
+  name         String?
+  subject      String
+  /// SENT or FAILED.
+  status       String
+  error        String?
+  /// The personal details the email used ("132 views", the homes listed...).
+  facts        Json?
+  /// Links in this email, so click tracking only forwards to these.
+  links        String[]
+  sentAt       DateTime        @default(now())
+  openedAt     DateTime?
+  clickedAt    DateTime?
+
+  @@index([userId, sentAt])
+  @@index([automationId, sentAt])
+  @@index([sentAt])
 }

@@ -204,7 +204,7 @@ export class AuthService {
 
     await this.prisma.user.update({
       where: { id: user.id },
-      data: { refreshToken: hashedRefresh, lastLoginAt: new Date() },
+      data: { refreshToken: hashedRefresh, lastLoginAt: new Date(), lastSeenAt: new Date() },
     });
 
     this.setRefreshCookie(res, user.id, rawRefresh);
@@ -258,7 +258,7 @@ export class AuthService {
       // as Google vouches for the same address. Link the provider on first use
       // rather than refusing, which would strand the user with two ways in and
       // only one that works.
-      const patch: Record<string, unknown> = { lastLoginAt: new Date() };
+      const patch: Record<string, unknown> = { lastLoginAt: new Date(), lastSeenAt: new Date() };
       if (!user.oauthProvider) {
         patch.oauthProvider = 'google';
         patch.oauthId = profile.googleId;
@@ -292,6 +292,7 @@ export class AuthService {
           // would be bounced to an email-code step it can never satisfy.
           emailVerified: profile.emailVerified,
           lastLoginAt: new Date(),
+          lastSeenAt: new Date(),
         },
       });
     }
@@ -334,7 +335,8 @@ export class AuthService {
     const newRaw = this.generateToken();
     await this.prisma.user.update({
       where: { id: user.id },
-      data: { refreshToken: this.sha256(newRaw) },
+      // A refresh is the person using e-resi, so it counts as being seen.
+      data: { refreshToken: this.sha256(newRaw), lastSeenAt: new Date() },
     });
     this.setRefreshCookie(res, user.id, newRaw);
 
