@@ -3473,6 +3473,12 @@ model AdvisorTurn {
   outcome        String              @default("ok")
   /// What went wrong, for the admin page (never shown to visitors).
   error          String?
+  /// ai, or basic when answered from the data room without AI.
+  mode           String              @default("ai")
+  /// The question asked, kept for basic answers so admins can fill gaps.
+  question       String?
+  /// The data-room answer or guide section used, when one was.
+  matched        String?
   createdAt      DateTime            @default(now())
 
   @@index([createdAt])
@@ -3486,4 +3492,19 @@ model AdvisorGuide {
   body        String
   updatedById String?
   updatedAt   DateTime @updatedAt
+}
+
+/// A written answer in the advisor's data room, used when it answers without AI.
+model AdvisorAnswer {
+  id        String   @id @default(cuid())
+  /// Set on the ready-made ones, so they are added once and can be put back.
+  key       String?  @unique
+  question  String
+  /// Other ways people ask it: words and phrases.
+  keywords  String[]
+  answer    String
+  enabled   Boolean  @default(true)
+  hits      Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }

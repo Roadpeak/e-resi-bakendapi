@@ -6,6 +6,8 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { resolveAppUrl } from '../common/app-url.js';
 import { DEFAULT_GUIDE } from './guide.js';
 import { AdvisorTools, TOOLS, TOOL_LABEL, type Card } from './tools.js';
+import { BasicAdvisor, type Filters } from './basic.js';
+import { BUILT_IN_ANSWERS } from './answers.js';
 
 const MODEL = 'claude-opus-5-5';
 /** US dollars per million tokens, as micro-dollars per token. */
@@ -14,10 +16,12 @@ const MAX_TOOL_ROUNDS = 6;
 const DAILY = { visitor: 20, member: 60 };
 const DEFAULT_BUDGET_USD = 100;
 const BUDGET_KEY = 'advisor_monthly_budget_usd';
+const MODE_KEY = 'advisor_mode';
+export type AdvisorMode = 'auto' | 'ai' | 'basic';
 const REF = /\[\[((?:home|rental|agent|developer):[A-Za-z0-9_-]+)\]\]/g;
 
 type Msg = Anthropic.Beta.BetaMessageParam;
-export interface TranscriptEntry { role: 'user' | 'assistant'; text: string; cards?: Card[]; links?: Record<string, { title: string; url: string }>; at: string }
+export interface TranscriptEntry { role: 'user' | 'assistant'; text: string; cards?: Card[]; links?: Record<string, { title: string; url: string }>; at: string; mode?: 'ai' | 'basic'; filters?: Filters }
 export interface Who { userId: string | null; firstName?: string | null; ip: string }
 export type Emit = (event: Record<string, unknown>) => void;
 
@@ -49,12 +53,16 @@ export class AdvisorService {
   private readonly logger = new Logger(AdvisorService.name);
   private readonly client: Anthropic | null;
   private readonly tools: AdvisorTools;
+  private readonly basic: BasicAdvisor;
   private readonly salt: string;
+  /** Set when the AI service refused us (no credit, bad key...): basic answers until then. */
+  private aiDown: { until: number; reason: string } | null = null;
 
   constructor(private readonly prisma: PrismaService, config: ConfigService) {
     const key = config.get<string>('ANTHROPIC_API_KEY');
     this.client = key ? new Anthropic({ apiKey: key }) : null;
     this.tools = new AdvisorTools(prisma, resolveAppUrl(config));
+    this.basic = new BasicAdvisor(prisma, this.tools);
     this.salt = config.get<string>('JWT_SECRET', 'advisor');
   }
 
@@ -93,11 +101,33 @@ export class AdvisorService {
     return (r._sum.costMicros ?? 0) / 1_000_000;
   }
 
-  /** Whether the chat should show at all, and why not. */
+  async mode(): Promise<AdvisorMode> {
+    const v = (await this.prisma.platformSetting.findUnique({ where: { key: MODE_KEY } }))?.value;
+    return v === 'ai' || v === 'basic' ? v : 'auto';
+  }
+  async setMode(mode: AdvisorMode) {
+    await this.prisma.platformSetting.upsert({
+      where: { key: MODE_KEY }, update: { value: mode },
+      create: { key: MODE_KEY, value: mode, label: 'Property Advisor answers with', group: 'advisor', valueType: 'string' },
+    });
+    if (mode !== 'basic') this.aiDown = null;
+    return { mode };
+  }
+
+  /** Why the AI can't answer right now, or null when it can. */
+  private async aiBlocked(): Promise<string | null> {
+    const mode = await this.mode();
+    if (mode === 'basic') return 'basic_mode';
+    if (!this.client) return 'not_configured';
+    if (this.aiDown && this.aiDown.until > Date.now()) return this.aiDown.reason;
+    if ((await this.spentThisMonth()) >= (await this.budgetUsd())) return 'over_budget';
+    return null;
+  }
+
+  /** The chat always works: with AI when it can, from the data room when it can't. */
   async status() {
-    if (!this.client) return { available: false, reason: 'not_configured' };
-    if ((await this.spentThisMonth()) >= (await this.budgetUsd())) return { available: false, reason: 'paused' };
-    return { available: true };
+    const blocked = await this.aiBlocked();
+    return { available: true, answering: blocked ? 'basic' : 'ai', ...(blocked && { reason: blocked }) };
   }
 
   // ─── Conversations ────────────────────────────────────────────────────────
@@ -131,18 +161,12 @@ export class AdvisorService {
   async ask(who: Who, input: { conversationId?: string; secret?: string; message: string; page?: string; about?: string }, emit: Emit, signal: AbortSignal) {
     const text = input.message.trim();
     if (!text) throw new BadRequestException('Ask a question');
-    const st = await this.status();
-    if (!st.available || !this.client) {
-      emit({ type: 'error', code: st.reason, message: st.reason === 'paused' ? 'The advisor is resting for now. Please try again later, or ask our team in the help chat.' : 'The advisor isn’t switched on yet.' });
-      return;
-    }
     const vk = this.visitorKey(who.ip);
     const since = new Date(Date.now() - 86_400_000);
-    const used = await this.prisma.advisorTurn.count({ where: { createdAt: { gte: since }, ...(who.userId ? { userId: who.userId } : { visitorKey: vk, userId: null }) } });
-    if (used >= (who.userId ? DAILY.member : DAILY.visitor)) {
-      emit({ type: 'error', code: 'limit', message: who.userId ? 'You’ve asked a lot today. The advisor will be back tomorrow.' : 'You’ve reached today’s questions for visitors. Sign in for more, or come back tomorrow.' });
-      return;
-    }
+    const blocked = await this.aiBlocked();
+    // Daily limits only apply to AI answers; past them, answers come from the data room.
+    const usedAi = blocked ? 0 : await this.prisma.advisorTurn.count({ where: { createdAt: { gte: since }, mode: 'ai', ...(who.userId ? { userId: who.userId } : { visitorKey: vk, userId: null }) } });
+    const useAi = !blocked && usedAi < (who.userId ? DAILY.member : DAILY.visitor) && (await this.mode()) !== 'basic';
 
     // Load or start the conversation.
     let conv = input.conversationId ? await this.owned(input.conversationId, who, input.secret) : null;
@@ -174,9 +198,10 @@ export class AdvisorService {
     let failure: string | null = null;
     let retries = 0;
 
-    try {
+    if (!useAi) outcome = 'skipped';
+    else try {
       for (let round = 0; ; round += 1) {
-        const stream = this.client.beta.messages.stream({
+        const stream = this.client!.beta.messages.stream({
           model: MODEL,
           max_tokens: 64000,
           betas: ['server-side-fallback-2026-07-01'],
@@ -233,7 +258,20 @@ export class AdvisorService {
         outcome = 'error';
         failure = (e instanceof Anthropic.APIError ? `${e.status ?? ''} ${e.message}` : (e as Error).message).trim().slice(0, 500);
         this.logger.error(`Advisor turn failed: ${failure}`);
+        // Account problems won't fix themselves in seconds: stop calling for a while.
+        if (e instanceof Anthropic.APIError) {
+          const credit = /credit balance|billing|purchase credits/i.test(e.message);
+          const account = e.status === 401 || e.status === 403 || e.status === 404 || credit;
+          this.aiDown = { until: Date.now() + (account ? 10 * 60_000 : 60_000), reason: credit ? 'no_credit' : account ? 'ai_account' : 'ai_busy' };
+        }
       }
+    }
+
+    // No AI answer (switched off, out of credit, a failure): answer from the data room instead.
+    if (outcome === 'skipped' || (!signal.aborted && outcome !== 'cancelled' && outcome !== 'refused' && !(outcome === 'ok' && answer.trim()))) {
+      if (outcome !== 'skipped') emit({ type: 'reset' });
+      await this.basicTurn({ conv, who, vk, text, about: input.about, history, transcript, failure: outcome === 'error' ? failure : null, usage, usedTools }, emit);
+      return;
     }
 
     const costMicros = Math.round(usage.input * PRICE.input + usage.output * PRICE.output + usage.cacheRead * PRICE.cacheRead + usage.cacheWrite * PRICE.cacheWrite);
@@ -246,22 +284,121 @@ export class AdvisorService {
     const turnLinks = Object.fromEntries([...final.matchAll(REF)].map((m) => [m[1], links[m[1]] ?? (known.get(m[1]) && { title: known.get(m[1])!.title, url: known.get(m[1])!.url })]).filter(([, v]) => v));
     const now = new Date().toISOString();
     await this.prisma.$transaction([
-      this.prisma.advisorTurn.create({ data: { conversationId: conv.id, userId: who.userId, visitorKey: vk, inputTokens: usage.input, outputTokens: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, costMicros, tools: usedTools, outcome, error: failure } }),
+      this.prisma.advisorTurn.create({ data: { conversationId: conv.id, userId: who.userId, visitorKey: vk, inputTokens: usage.input, outputTokens: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, costMicros, tools: usedTools, outcome, error: failure, mode: 'ai', question: text.slice(0, 500) } }),
       this.prisma.advisorConversation.update({
         where: { id: conv.id },
         data: {
           turns: { increment: 1 }, costMicros: { increment: costMicros },
           ...(finished && {
             messages: [...history, ...turnMessages] as unknown as object,
-            transcript: [...transcript, { role: 'user', text, at: now }, { role: 'assistant', text: final, cards: [...shown, ...extra], links: turnLinks, at: now }] as unknown as object,
+            transcript: [...transcript, { role: 'user', text, at: now }, { role: 'assistant', text: final, cards: [...shown, ...extra], links: turnLinks, at: now, mode: 'ai' }] as unknown as object,
           }),
         },
       }),
     ]).catch((e) => this.logger.error(`Saving advisor turn: ${(e as Error).message}`));
 
-    if (finished) emit({ type: 'done', text: final, cards: [...shown, ...extra], links: turnLinks });
+    if (finished) emit({ type: 'done', text: final, cards: [...shown, ...extra], links: turnLinks, mode: 'ai' });
     else if (outcome === 'refused') emit({ type: 'error', code: 'refused', message: 'I can’t help with that one. Ask me anything about buying, renting or investing in property in Kenya.' });
     else if (outcome !== 'cancelled') emit({ type: 'error', code: 'failed', message: 'Something went wrong on our side. Please ask again.' });
+  }
+
+  /** Answers one question from the data room, the guide and plain searches, and saves it like any other. */
+  private async basicTurn(t: {
+    conv: { id: string }; who: Who; vk: string; text: string; about?: string; history: Msg[]; transcript: TranscriptEntry[];
+    failure: string | null; usage: { input: number; output: number; cacheRead: number; cacheWrite: number }; usedTools: string[];
+  }, emit: Emit) {
+    emit({ type: 'status', text: 'Looking that up…' });
+    const previous = [...t.transcript].reverse().find((e) => e.role === 'assistant' && e.filters)?.filters;
+    const answers = await this.answers();
+    const guide = (await this.guide()).body;
+    let reply;
+    try {
+      reply = await this.basic.reply(t.text, { answers: answers.filter((a) => a.enabled), guide, previous, about: t.about });
+    } catch (e) {
+      this.logger.error(`Basic advisor failed: ${(e as Error).message}`);
+      emit({ type: 'error', code: 'failed', message: 'Something went wrong on our side. Please ask again.' });
+      return;
+    }
+    const links = Object.fromEntries(reply.cards.map((c) => [c.ref, { title: c.title, url: c.url }]));
+    const now = new Date().toISOString();
+    const cost = Math.round(t.usage.input * PRICE.input + t.usage.output * PRICE.output + t.usage.cacheRead * PRICE.cacheRead + t.usage.cacheWrite * PRICE.cacheWrite);
+    const answerId = reply.matched?.startsWith('answer:') ? reply.matched.slice(7) : null;
+    await this.prisma.$transaction([
+      this.prisma.advisorTurn.create({ data: {
+        conversationId: t.conv.id, userId: t.who.userId, visitorKey: t.vk, mode: 'basic', question: t.text.slice(0, 500), matched: reply.matched,
+        outcome: reply.answered ? 'ok' : 'unanswered', error: t.failure, tools: t.usedTools, costMicros: cost,
+        inputTokens: t.usage.input, outputTokens: t.usage.output, cacheRead: t.usage.cacheRead, cacheWrite: t.usage.cacheWrite,
+      } }),
+      this.prisma.advisorConversation.update({
+        where: { id: t.conv.id },
+        data: {
+          turns: { increment: 1 }, costMicros: { increment: cost },
+          // Plain text in the model's history too, so the AI can carry on the conversation later.
+          messages: [...t.history, { role: 'user', content: t.text }, { role: 'assistant', content: reply.text.replace(/\s?\[\[[^\]]+\]\]/g, '') }] as unknown as object,
+          transcript: [...t.transcript, { role: 'user', text: t.text, at: now }, { role: 'assistant', text: reply.text, cards: reply.cards, links, at: now, mode: 'basic', filters: reply.filters }] as unknown as object,
+        },
+      }),
+      ...(answerId ? [this.prisma.advisorAnswer.updateMany({ where: { id: answerId }, data: { hits: { increment: 1 } } })] : []),
+    ]).catch((e) => this.logger.error(`Saving basic advisor turn: ${(e as Error).message}`));
+    emit({ type: 'text', text: reply.text });
+    emit({ type: 'done', text: reply.text, cards: reply.cards, links, mode: 'basic' });
+  }
+
+  // ─── Data room ────────────────────────────────────────────────────────────
+
+  /** Written answers, adding any ready-made one that's missing. */
+  async answers() {
+    const have = new Set((await this.prisma.advisorAnswer.findMany({ where: { key: { not: null } }, select: { key: true } })).map((a) => a.key));
+    const missing = BUILT_IN_ANSWERS.filter((a) => !have.has(a.key));
+    if (missing.length) await this.prisma.advisorAnswer.createMany({ data: missing, skipDuplicates: true });
+    return this.prisma.advisorAnswer.findMany({ orderBy: [{ hits: 'desc' }, { question: 'asc' }] });
+  }
+  async saveAnswer(id: string | null, dto: { question: string; keywords: string[]; answer: string; enabled?: boolean }) {
+    const data = {
+      question: dto.question.trim(), answer: dto.answer.trim(),
+      keywords: [...new Set(dto.keywords.map((k) => k.trim().toLowerCase()).filter(Boolean))].slice(0, 40),
+      ...(dto.enabled !== undefined && { enabled: dto.enabled }),
+    };
+    if (!data.question || !data.answer) throw new BadRequestException('Write the question and the answer');
+    return id ? this.prisma.advisorAnswer.update({ where: { id }, data }) : this.prisma.advisorAnswer.create({ data });
+  }
+  async deleteAnswer(id: string) {
+    const a = await this.prisma.advisorAnswer.findUnique({ where: { id } });
+    if (!a) throw new NotFoundException('Answer not found');
+    // A ready-made answer would come straight back; switch it off instead.
+    if (a.key) await this.prisma.advisorAnswer.update({ where: { id }, data: { enabled: false } });
+    else await this.prisma.advisorAnswer.delete({ where: { id } });
+    return { ok: true };
+  }
+  async resetAnswer(id: string) {
+    const a = await this.prisma.advisorAnswer.findUnique({ where: { id } });
+    const b = BUILT_IN_ANSWERS.find((x) => x.key === a?.key);
+    if (!a || !b) throw new BadRequestException('Only ready-made answers can be put back');
+    return this.prisma.advisorAnswer.update({ where: { id }, data: { question: b.question, keywords: b.keywords, answer: b.answer, enabled: true } });
+  }
+  /** Questions the data room couldn't answer, most asked first. */
+  async unanswered() {
+    const rows = await this.prisma.advisorTurn.findMany({
+      where: { outcome: 'unanswered', createdAt: { gte: new Date(Date.now() - 60 * 86_400_000) }, question: { not: null } },
+      orderBy: { createdAt: 'desc' }, take: 500, select: { id: true, question: true, createdAt: true, conversationId: true },
+    });
+    const groups = new Map<string, { question: string; count: number; last: Date; conversationId: string; ids: string[] }>();
+    for (const r of rows) {
+      const k = r.question!.toLowerCase().replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+      const g = groups.get(k);
+      if (g) { g.count += 1; g.ids.push(r.id); } else groups.set(k, { question: r.question!, count: 1, last: r.createdAt, conversationId: r.conversationId, ids: [r.id] });
+    }
+    return [...groups.values()].sort((a, b) => b.count - a.count || b.last.getTime() - a.last.getTime()).slice(0, 50);
+  }
+  /** Marks questions as dealt with, so the list shows only what's left. */
+  async dismissUnanswered(ids: string[]) {
+    await this.prisma.advisorTurn.updateMany({ where: { id: { in: ids }, outcome: 'unanswered' }, data: { outcome: 'answered_later' } });
+    return { ok: true };
+  }
+  /** Tries the data room on a question without saving anything. */
+  async tryBasic(question: string) {
+    const answers = (await this.answers()).filter((a) => a.enabled);
+    return this.basic.reply(question, { answers, guide: (await this.guide()).body });
   }
 
   /** Refs with a name in a tool's output, so the answer can link them even without a card. */
@@ -301,8 +438,14 @@ export class AdvisorService {
       for (const n of new Set(t.tools)) toolCount[n] = (toolCount[n] ?? 0) + 1;
     }
     const lastError = await this.prisma.advisorTurn.findFirst({ where: { outcome: 'error', error: { not: null } }, orderBy: { createdAt: 'desc' }, select: { error: true, createdAt: true } });
+    const [mode, unanswered30, basic30] = await Promise.all([
+      this.mode(),
+      this.prisma.advisorTurn.count({ where: { outcome: 'unanswered', createdAt: { gte: since30 } } }),
+      this.prisma.advisorTurn.count({ where: { mode: 'basic', createdAt: { gte: since30 } } }),
+    ]);
     return {
       ...(await this.status()),
+      mode, unanswered30, basic30,
       lastError,
       today: { questions: today._count._all, costUsd: (today._sum.costMicros ?? 0) / 1e6 },
       month: { questions: monthAgg._count._all, costUsd: (monthAgg._sum.costMicros ?? 0) / 1e6 },

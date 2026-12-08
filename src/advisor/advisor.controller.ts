@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req, Res
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { UserRole } from '@prisma/client';
-import { IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
 import type { Request, Response } from 'express';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { Public } from '../common/decorators/public.decorator.js';
@@ -20,6 +20,15 @@ class AskDto {
 }
 class GuideDto { @IsString() @MinLength(200) @MaxLength(200_000) body!: string }
 class BudgetDto { @IsNumber() @Min(1) @Max(100_000) budgetUsd!: number }
+class ModeDto { @IsIn(['auto', 'ai', 'basic']) mode!: 'auto' | 'ai' | 'basic' }
+class AnswerDto {
+  @IsString() @MinLength(3) @MaxLength(300) question!: string;
+  @IsArray() @ArrayMaxSize(40) @IsString({ each: true }) @MaxLength(80, { each: true }) keywords!: string[];
+  @IsString() @MinLength(3) @MaxLength(8000) answer!: string;
+  @IsOptional() @IsBoolean() enabled?: boolean;
+}
+class DismissDto { @IsArray() @ArrayMaxSize(500) @IsString({ each: true }) ids!: string[] }
+class TryDto { @IsString() @MinLength(1) @MaxLength(500) question!: string }
 
 type Actor = { id: string; firstName?: string } | null | undefined;
 
@@ -86,4 +95,13 @@ export class AdminAdvisorController {
   @Put('guide') saveGuide(@Body() dto: GuideDto, @CurrentUser() user: { id: string }) { return this.advisor.saveGuide(dto.body, user.id); }
   @Delete('guide') resetGuide() { return this.advisor.resetGuide(); }
   @Patch('budget') budget(@Body() dto: BudgetDto) { return this.advisor.setBudget(dto.budgetUsd); }
+  @Patch('mode') mode(@Body() dto: ModeDto) { return this.advisor.setMode(dto.mode); }
+  @Get('answers') answers() { return this.advisor.answers(); }
+  @Post('answers') addAnswer(@Body() dto: AnswerDto) { return this.advisor.saveAnswer(null, dto); }
+  @Patch('answers/:id') saveAnswer(@Param('id') id: string, @Body() dto: AnswerDto) { return this.advisor.saveAnswer(id, dto); }
+  @Delete('answers/:id') deleteAnswer(@Param('id') id: string) { return this.advisor.deleteAnswer(id); }
+  @Post('answers/:id/reset') resetAnswer(@Param('id') id: string) { return this.advisor.resetAnswer(id); }
+  @Get('unanswered') unanswered() { return this.advisor.unanswered(); }
+  @Post('unanswered/dismiss') dismiss(@Body() dto: DismissDto) { return this.advisor.dismissUnanswered(dto.ids); }
+  @Post('try') tryIt(@Body() dto: TryDto) { return this.advisor.tryBasic(dto.question); }
 }
