@@ -77,14 +77,18 @@ export class AutomationsService {
     for (const [k, [key]] of Object.entries(KEYS)) {
       const r = rows.find((x) => x.key === key);
       if (!r) continue;
-      out[k] = typeof DEFAULTS[k as keyof Settings] === 'boolean' ? r.value === 'true' : Number(r.value);
+      if (typeof DEFAULTS[k as keyof Settings] === 'boolean') { if (r.value === 'true' || r.value === 'false') out[k] = r.value === 'true'; continue; }
+      const v = Number(r.value);
+      if (r.value.trim() !== '' && Number.isFinite(v)) out[k] = v;
     }
     return out as unknown as Settings;
   }
 
   async saveSettings(patch: Partial<Settings>) {
     const now = await this.settings();
-    const next = { ...now, ...patch };
+    // Fields left out of the request arrive as undefined; they must keep their saved value.
+    const given = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined && v !== null)) as Partial<Settings>;
+    const next = { ...now, ...given };
     const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(Number(v) || lo)));
     next.gapSeconds = clamp(next.gapSeconds, 30, 3600);
     next.dailyLimit = clamp(next.dailyLimit, 1, 5000);
@@ -99,7 +103,7 @@ export class AutomationsService {
         create: { key, value, label, group: 'automations', valueType: typeof DEFAULTS[k as keyof Settings] === 'boolean' ? 'boolean' : 'number' },
       });
     }
-    if (patch.enabled) { this.filledAt = 0; this.nextAt = Date.now() + 10_000; }
+    if (given.enabled) { this.filledAt = 0; this.nextAt = Date.now() + 10_000; }
     return next;
   }
 
