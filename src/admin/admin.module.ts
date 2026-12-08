@@ -1,3 +1,4 @@
+import { AdminCompanyTeamsController } from './admin-company-teams.controller.js';
 import { MediaModule } from '../media/media.module.js';
 import { forwardRef, Module } from '@nestjs/common';
 import { BillingModule } from '../billing/billing.module.js';
@@ -28,7 +29,7 @@ import { DomainsModule } from '../domains/domains.module.js';
   // forwardRef: BillingModule imports AdminModule for pricing, and production
   // orders here need InvoicesService to bill a scheduled shoot.
   imports: [MailModule, NotificationsModule, MediaModule, DomainsModule, forwardRef(() => BillingModule)],
-  controllers: [AdminController, PricingController, AdminUsersController, AdminPropertiesController, AdminBillingController, AdminOpsController, AdminSystemController, AdminTeamController, AdminInviteController],
+  controllers: [AdminCompanyTeamsController, AdminController, PricingController, AdminUsersController, AdminPropertiesController, AdminBillingController, AdminOpsController, AdminSystemController, AdminTeamController, AdminInviteController],
   providers: [AdminService, AuditService, PricingService, ExchangeRateService, ProductionOrdersService, AdminUsersService, AdminPropertiesService, AdminBillingService, AdminOpsService, AdminSystemService, AdminTeamService],
   // Exported so later phases (users, pricing, properties) can record actions.
   exports: [AuditService, PricingService, ExchangeRateService, ProductionOrdersService],

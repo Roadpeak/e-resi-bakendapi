@@ -452,6 +452,163 @@ export const RULES: Rule[] = [
     },
   },
 
+  // ─── Features they haven't tried ─────────────────────────────────────────
+  {
+    key: 'pro-feature-team', name: 'Add your team', group: 'PRO', priority: 8.1, roles: PRO,
+    when: 'A developer or agency with live listings or recent enquiries who hasn’t added anyone to their team.',
+    variables: [V('listings', '“6 live listings”'), V('enquiries', 'enquiries in the last 30 days, in a sentence'), V('team', '“agents”, “sales team”…')],
+    defaults: {
+      subject: '{{firstName}}, you don’t have to do it all yourself',
+      preheader: 'Add your team to e-resi, each with the pages they need.',
+      heading: 'Bring your team in',
+      body: 'Hi {{firstName}},\n\n{{company}} has {{listings}} on e-resi.{{enquiries}} That’s a lot for one login.\n\nWith **Team**, you invite your {{team}} by email and choose exactly which pages each person can open: listings, enquiries, chats, viewings. Everyone works from their own login, replies reach buyers faster, and you can see who did what.\n\nIt takes a minute to invite the first person.',
+      ctaLabel: 'Add your team', cooldownDays: 45, maxPerPerson: 2,
+    },
+    sample: { vars: { listings: '6 live listings', enquiries: ' 14 people enquired in the last 30 days.', team: 'sales team' }, cta: '/dashboard/team', summary: '6 listings, no team' },
+    candidates: (ctx) => ids(ctx, {
+      ...people(PRO, true), lastSeenAt: { gte: ago(ctx, 60) },
+      OR: [
+        { role: 'DEVELOPER', developerProfile: { staff: { none: { status: { not: 'REVOKED' } } } } },
+        { role: 'AGENT', agentProfile: { kind: 'COMPANY', staff: { none: { status: { not: 'REVOKED' } } } } },
+      ],
+    }),
+    async facts(ctx, who) {
+      const dev = who.developerProfile?.id; const agent = who.agentProfile?.id;
+      if (agent) {
+        const a = await ctx.prisma.agentProfile.findUnique({ where: { id: agent }, select: { kind: true } });
+        if (a?.kind !== 'COMPANY') return null;
+      }
+      const team = await ctx.prisma.developerStaff.count({ where: { ...(dev ? { developerId: dev } : { agentId: agent }), status: { not: 'REVOKED' } } });
+      if (team) return null;
+      const l = await listingsOf(ctx, who);
+      const act = await activity(ctx, l, ago(ctx, 30));
+      if (!count(l) && act.enquiries < 3) return null;
+      return {
+        vars: {
+          listings: plural(count(l), 'live listing', 'live listings'),
+          enquiries: act.enquiries ? ` ${plural(act.enquiries, 'person', 'people')} enquired in the last 30 days.` : '',
+          team: dev ? 'sales team' : 'agents',
+        },
+        cta: `${ctx.app}${portal(who)}/team`, summary: `${plural(count(l), 'listing', 'listings')}, no team`,
+      };
+    },
+  },
+  {
+    key: 'pro-feature-website', name: 'Your own website', group: 'PRO', priority: 8.2, roles: ['AGENT'],
+    when: 'An agent with live listings whose own website isn’t switched on.',
+    variables: [V('listings', '“6 live listings”'), V('address', 'the free address they could use')],
+    defaults: {
+      subject: '{{firstName}}, your listings deserve a home of their own',
+      preheader: 'A website with your name on it, filled with your listings.',
+      heading: 'Your own website, ready in minutes',
+      body: 'Hi {{firstName}},\n\nYou have {{listings}} on e-resi. With your own website, they all live under your name at an address like **{{address}}**, always up to date, with your colours, your photo and your reels.\n\nPut it on your business card, your WhatsApp status and your social pages. Buyers who come through it reach you, not anyone else.',
+      ctaLabel: 'Set up my website', cooldownDays: 45, maxPerPerson: 2,
+    },
+    sample: { vars: { listings: '6 live listings', address: 'aminahomes.e-resi.com' }, cta: '/agent/website', summary: 'No website yet' },
+    async candidates(ctx) {
+      const owners = await ownersOf(ctx, { status: { in: [...LIVE_SALE] } }, { status: { in: [...LIVE_RENT] } });
+      return ids(ctx, { id: { in: owners }, ...people(['AGENT'], true), agentProfile: { siteActivatedAt: null }, lastSeenAt: { gte: ago(ctx, 60) } });
+    },
+    async facts(ctx, who) {
+      if (!who.agentProfile) return null;
+      const a = await ctx.prisma.agentProfile.findUnique({ where: { id: who.agentProfile.id }, select: { siteActivatedAt: true, siteHandle: true, displayName: true } });
+      if (!a || a.siteActivatedAt) return null;
+      const l = await listingsOf(ctx, who);
+      if (!count(l)) return null;
+      const handle = (a.siteHandle ?? a.displayName).toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 24) || 'yourname';
+      return { vars: { listings: plural(count(l), 'live listing', 'live listings'), address: `${handle}.e-resi.com` }, cta: `${ctx.app}/agent/website`, summary: 'No website yet' };
+    },
+  },
+  {
+    key: 'pro-feature-open-to-agents', name: 'Let agents sell it', group: 'PRO', priority: 8.3, roles: ['DEVELOPER'],
+    when: 'A developer with live developments who hasn’t opened any to agents or partnered with one.',
+    variables: [V('listing', 'one of their developments'), V('agents', 'how many verified agents are on e-resi, in a sentence')],
+    defaults: {
+      subject: 'Let agents help you sell {{listing}}',
+      preheader: 'Set your commission once; verified agents ask to sell it.',
+      heading: 'More people selling {{listing}}',
+      body: 'Hi {{firstName}},\n\nYou can open **{{listing}}** to agents on e-resi. You set the commission and how many agents you want; verified agents ask to sell it and you choose who.{{agents}}\n\nEach agent shares their own link, so you see exactly who brought every buyer, and you both see the same record of every sale.',
+      ctaLabel: 'Open it to agents', cooldownDays: 45, maxPerPerson: 2,
+    },
+    sample: { vars: { listing: 'Riverside Gardens', agents: ' There are 40 verified agents on e-resi today.' }, cta: '/dashboard/mandates', summary: 'Not open to agents' },
+    candidates: (ctx) => ids(ctx, {
+      ...people(['DEVELOPER'], true), lastSeenAt: { gte: ago(ctx, 60) },
+      developerProfile: { mandates: { none: {} }, agentPartnerships: { none: {} }, properties: { some: { status: { in: [...LIVE_SALE] } } } },
+    }),
+    async facts(ctx, who) {
+      const dev = who.developerProfile?.id; if (!dev) return null;
+      const [mandates, partners] = await Promise.all([ctx.prisma.mandate.count({ where: { developerId: dev } }), ctx.prisma.agentPartnership.count({ where: { developerId: dev } })]);
+      if (mandates || partners) return null;
+      const l = await listingsOf(ctx, who);
+      if (!l.sale.length) return null;
+      const agents = await ctx.prisma.agentProfile.count({ where: { kybStatus: 'APPROVED', isListed: true } });
+      return {
+        vars: { listing: clean(l.sale[0].name), agents: agents >= 10 ? ` There are ${n(agents)} verified agents on e-resi today.` : '' },
+        cta: `${ctx.app}/dashboard/mandates`, summary: 'Not open to agents',
+      };
+    },
+  },
+  {
+    key: 'pro-feature-own-address', name: 'An address for your development', group: 'PRO', priority: 8.4, roles: ['DEVELOPER'],
+    when: 'A developer whose live developments don’t have their own web address yet.',
+    variables: [V('listing', 'the development'), V('example', 'an example address')],
+    defaults: {
+      subject: 'Give {{listing}} an address of its own',
+      preheader: 'Easy to remember, easy to print on a billboard.',
+      heading: '{{listing}}, at its own address',
+      body: 'Hi {{firstName}},\n\n**{{listing}}** already has its own website on e-resi. Give it an address of its own, like **{{example}}**, and put it on your billboards, brochures and adverts.\n\nGet a new address through us and we set it all up, or connect one you already own: we show you what to change, or do it with you.',
+      ctaLabel: 'Choose an address', cooldownDays: 60, maxPerPerson: 1,
+    },
+    sample: { vars: { listing: 'Riverside Gardens', example: 'riversidegardens.co.ke' }, cta: '/dashboard/properties', summary: 'No own address' },
+    candidates: (ctx) => ids(ctx, {
+      ...people(['DEVELOPER'], true), lastSeenAt: { gte: ago(ctx, 60) },
+      developerProfile: { properties: { some: { status: { in: [...LIVE_SALE] }, customDomain: null }, none: { customDomain: { not: null } } } },
+    }),
+    async facts(ctx, who) {
+      const dev = who.developerProfile?.id; if (!dev) return null;
+      const props = await ctx.prisma.property.findMany({ where: { developerId: dev, status: { in: [...LIVE_SALE] } }, select: { name: true, slug: true, customDomain: true }, orderBy: { createdAt: 'asc' } });
+      if (!props.length || props.some((p) => p.customDomain)) return null;
+      const p = props[0];
+      return {
+        vars: { listing: clean(p.name), example: `${p.slug.replace(/-/g, '')}.co.ke` },
+        cta: `${ctx.app}/dashboard/properties/${p.slug}/domain`, summary: `${clean(p.name)}: no own address`,
+      };
+    },
+  },
+  {
+    key: 'pro-feature-developments', name: 'Developments open to agents', group: 'PRO', priority: 8.5, roles: ['AGENT'],
+    when: 'An agent who has never asked to sell a development, while some are open to agents.',
+    variables: [V('open', 'how many developments are open'), V('best', 'the highest commission on offer'), V('example', 'one open development')],
+    defaults: {
+      subject: '{{open}} open to agents on e-resi right now',
+      preheader: 'Commission agreed upfront. Ask to sell the ones you like.',
+      heading: 'New homes to sell, commission agreed first',
+      body: 'Hi {{firstName}},\n\nDevelopers on e-resi open their projects to agents, with the commission shown upfront. Right now there are {{open}}, with commission up to **{{best}}**, including **{{example}}**.\n\nAsk to sell the ones that suit your buyers. Once a developer accepts you, the development joins your listings with a link that’s only yours, and every buyer who comes through it is credited to you.',
+      ctaLabel: 'See what’s open', cooldownDays: 30, maxPerPerson: 3,
+    },
+    sample: { vars: { open: '8 developments', best: '3%', example: 'Riverside Gardens' }, cta: '/agent/mandates', summary: '8 developments open, never asked' },
+    async candidates(ctx) {
+      if (!(await ctx.prisma.mandate.count({ where: { status: 'OPEN' } }))) return [];
+      return ids(ctx, {
+        ...people(['AGENT'], true), lastSeenAt: { gte: ago(ctx, 60) },
+        agentProfile: { kybStatus: 'APPROVED', mandateRequests: { none: {} }, partnerships: { none: {} } },
+      });
+    },
+    async facts(ctx, who) {
+      const agent = who.agentProfile?.id; if (!agent || who.agentProfile?.kybStatus !== 'APPROVED') return null;
+      const [asked, partners, open] = await Promise.all([
+        ctx.prisma.mandateRequest.count({ where: { agentId: agent } }),
+        ctx.prisma.agentPartnership.count({ where: { agentId: agent } }),
+        ctx.prisma.mandate.findMany({ where: { status: 'OPEN', property: { status: { in: [...LIVE_SALE] } } }, select: { commissionPercent: true, property: { select: { name: true } } }, orderBy: { commissionPercent: 'desc' }, take: 50 }),
+      ]);
+      if (asked || partners || !open.length) return null;
+      return {
+        vars: { open: plural(open.length, 'development', 'developments'), best: `${open[0].commissionPercent}%`, example: clean(open[0].property.name) },
+        cta: `${ctx.app}/agent/mandates`, summary: `${plural(open.length, 'development', 'developments')} open, never asked`,
+      };
+    },
+  },
+
   // ─── Buyers, investors and tenants ───────────────────────────────────────
   {
     key: 'seeker-saved-news', name: 'News on a home you saved', group: 'SEEKER', priority: 9, roles: ['BUYER', 'INVESTOR'],

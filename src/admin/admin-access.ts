@@ -31,6 +31,7 @@ export const ADMIN_ROLES: Record<string, { label: string; pages: AdminPage[] | '
 const ROUTES: [string, (AdminPage | '*')[]][] = [
   ['admin/overview', ['*']], ['admin/trends', ['*']], ['admin/attention', ['*']],
   ['admin/team', ['team']],
+  ['admin/company-teams', ['developers', 'agents']],
   ['admin/comms', ['comms']],
   ['admin/advisor', ['advisor']],
   ['admin/support/unread', ['*']], ['admin/support', ['support']],
