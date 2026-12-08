@@ -4,7 +4,8 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { MailService } from '../mail/mail.service.js';
 import { CommsService } from './comms.service.js';
 import { fill, linksIn, renderCampaign, type EmailParts } from './render.js';
-import { RULE, RULES, type Copy, type Ctx, type Facts, type Rule, type Who } from './automation-rules.js';
+import { OWNER_RULE, OWNER_RULES, RULE, RULES, type Copy, type Ctx, type Facts, type Rule, type Who } from './automation-rules.js';
+import { ManagedMailService, type ClaimCopy, type ClaimKind } from '../managed-listings/managed-mail.service.js';
 
 /**
  * Sends the automatic emails one person at a time. Each tick it looks at the
@@ -60,12 +61,17 @@ export class AutomationsService {
   private readonly logger = new Logger(AutomationsService.name);
   /** Next people to write to: [userId, rule key], best rule per person. */
   private line: [string, string[]][] = [];
+  /** Owners e-resi lists for, next in line: [managed listing id, reminder kinds]. */
+  private ownerLine: [string, ClaimKind[]][] = [];
   private filledAt = 0;
   private nextAt = 0;
   private busy = false;
   private lastNote = '';
 
-  constructor(private readonly prisma: PrismaService, private readonly mail: MailService, private readonly comms: CommsService) {}
+  constructor(
+    private readonly prisma: PrismaService, private readonly mail: MailService, private readonly comms: CommsService,
+    private readonly owners: ManagedMailService,
+  ) {}
 
   private ctx(): Ctx { return { prisma: this.prisma, app: this.comms.appUrl, now: new Date() }; }
 
@@ -110,7 +116,7 @@ export class AutomationsService {
   /** The stored rows, adding any rule that has none yet with its default words. */
   private async rows() {
     const have = await this.prisma.emailAutomation.findMany();
-    const missing = RULES.filter((r) => !have.some((h) => h.key === r.key));
+    const missing = [...RULES, ...OWNER_RULES].filter((r) => !have.some((h) => h.key === r.key));
     if (missing.length) {
       await this.prisma.emailAutomation.createMany({ data: missing.map((r) => ({ key: r.key, ...this.copyData(r.defaults) })), skipDuplicates: true });
       return this.prisma.emailAutomation.findMany();
@@ -125,17 +131,35 @@ export class AutomationsService {
     const [settings, rows] = await Promise.all([this.settings(), this.rows()]);
     const today = nairobiMidnight();
     const [sentToday, week, lastByRule] = await Promise.all([
-      this.prisma.automationSend.count({ where: { status: 'SENT', sentAt: { gte: today } } }),
+      this.sentToday(),
       this.prisma.automationSend.groupBy({ by: ['automationId'], where: { status: 'SENT', sentAt: { gte: new Date(Date.now() - 7 * DAY) } }, _count: { _all: true } }),
       this.prisma.automationSend.groupBy({ by: ['automationId'], _max: { sentAt: true } }),
     ]);
     const waiting = new Map<string, number>();
     for (const [, k] of this.line) waiting.set(k[0], (waiting.get(k[0]) ?? 0) + 1);
+    const ownerSent = await this.prisma.managedListingEmail.groupBy({ by: ['kind'], where: { kind: { in: ['REMINDER', 'UNFINISHED'] }, ok: true }, _count: { _all: true }, _max: { createdAt: true } });
+    const ownerWeek = await this.prisma.managedListingEmail.groupBy({ by: ['kind'], where: { kind: { in: ['REMINDER', 'UNFINISHED'] }, ok: true, createdAt: { gte: new Date(Date.now() - 7 * DAY) } }, _count: { _all: true } });
+    const claimed = await this.prisma.managedListing.count({ where: { status: { not: 'MANAGED' }, emails: { some: { kind: { in: ['REMINDER', 'UNFINISHED'] }, ok: true } } } });
     return {
+      owners: OWNER_RULES.map((r) => {
+        const row = rows.find((x) => x.key === r.key)!;
+        const d = r.defaults as unknown as Record<string, unknown>;
+        return {
+          key: r.key, name: r.name, when: r.when, variables: r.variables, group: 'OWNER', roles: [], priority: 0, urgent: false,
+          id: row.id, enabled: row.enabled, subject: row.subject, preheader: '', heading: row.heading, body: row.body, ctaLabel: row.ctaLabel ?? '',
+          cooldownDays: row.cooldownDays, maxPerPerson: row.maxPerPerson,
+          edited: ['subject', 'heading', 'body'].some((f) => (row as Record<string, unknown>)[f] !== d[f]) || row.cooldownDays !== r.defaults.cooldownDays || row.maxPerPerson !== r.defaults.maxPerPerson,
+          sent: ownerSent.find((x) => x.kind === r.kind)?._count._all ?? 0, opened: 0, clicked: 0,
+          week: ownerWeek.find((x) => x.kind === r.kind)?._count._all ?? 0,
+          lastSentAt: ownerSent.find((x) => x.kind === r.kind)?._max.createdAt ?? null,
+          waiting: this.ownerLine.filter(([, k]) => k[0] === r.kind).length,
+        };
+      }),
+      ownersClaimed: claimed,
       settings,
       state: await this.state(settings, sentToday),
       sentToday,
-      waiting: this.line.length,
+      waiting: this.line.length + this.ownerLine.length,
       nextAt: settings.enabled && this.nextAt ? new Date(this.nextAt).toISOString() : null,
       rules: RULES.map((r) => {
         const row = rows.find((x) => x.key === r.key)!;
@@ -159,12 +183,18 @@ export class AutomationsService {
     const h = nairobiHour();
     if (h < s.startHour || h >= s.endHour) return `Resting until ${String(s.startHour).padStart(2, '0')}:00 Nairobi time.`;
     if (sentToday >= s.dailyLimit) return 'Today’s limit is reached. It carries on tomorrow morning.';
-    if (!this.line.length) return this.filledAt ? 'Nobody fits an email right now. It checks again every 30 minutes.' : 'Getting ready…';
+    if (!this.line.length && !this.ownerLine.length) return this.filledAt ? 'Nobody fits an email right now. It checks again every 30 minutes.' : 'Getting ready…';
     return 'Sending, one person at a time.';
   }
 
+  private defaultsOf(key: string) {
+    const d = RULE.get(key)?.defaults ?? OWNER_RULE.get(key)?.defaults;
+    if (!d) throw new NotFoundException('No such automatic email');
+    return d;
+  }
+
   async saveRule(key: string, dto: Partial<Copy> & { enabled?: boolean }) {
-    const rule = RULE.get(key); if (!rule) throw new NotFoundException('No such automatic email');
+    this.defaultsOf(key);
     await this.rows();
     const data: Record<string, unknown> = {};
     if (dto.enabled !== undefined) data.enabled = !!dto.enabled;
@@ -176,14 +206,18 @@ export class AutomationsService {
     if (dto.cooldownDays !== undefined) data.cooldownDays = Math.min(365, Math.max(1, Math.round(dto.cooldownDays)));
     if (dto.maxPerPerson !== undefined) data.maxPerPerson = dto.maxPerPerson === null ? null : Math.min(50, Math.max(1, Math.round(dto.maxPerPerson)));
     await this.prisma.emailAutomation.update({ where: { key }, data });
-    if (dto.enabled === false) this.line = this.line.map(([u, k]) => [u, k.filter((x) => x !== key)] as [string, string[]]).filter(([, k]) => k.length);
+    if (dto.enabled === false) {
+      this.line = this.line.map(([u, k]) => [u, k.filter((x) => x !== key)] as [string, string[]]).filter(([, k]) => k.length);
+      const kind = OWNER_RULE.get(key)?.kind;
+      if (kind) this.ownerLine = this.ownerLine.map(([u, k]) => [u, k.filter((x) => x !== kind)] as [string, ClaimKind[]]).filter(([, k]) => k.length);
+    }
     return { ok: true };
   }
 
   async resetRule(key: string) {
-    const rule = RULE.get(key); if (!rule) throw new NotFoundException('No such automatic email');
+    const defaults = this.defaultsOf(key);
     await this.rows();
-    await this.prisma.emailAutomation.update({ where: { key }, data: this.copyData(rule.defaults) });
+    await this.prisma.emailAutomation.update({ where: { key }, data: this.copyData(defaults) });
     return { ok: true };
   }
 
@@ -199,9 +233,14 @@ export class AutomationsService {
    * made-up example when nobody fits. `copy` lets the editor preview unsaved words.
    */
   async preview(key: string, copy?: Partial<Copy>, email?: string) {
-    const rule = RULE.get(key); if (!rule) throw new NotFoundException('No such automatic email');
-    const row = (await this.rows()).find((r) => r.key === key)!;
+    const row = (await this.rows()).find((r) => r.key === key);
     const edits = Object.fromEntries(Object.entries(copy ?? {}).filter(([, v]) => v !== undefined));
+    if (row && OWNER_RULE.has(key)) {
+      const w = { ...row, ...edits } as ClaimCopy;
+      const p = await this.owners.previewClaimReminder(w, this.ownerLine.find(([, k]) => k.includes(OWNER_RULE.get(key)!.kind))?.[0]);
+      return { real: p.real, fits: p.real, name: p.name, subject: p.subject, html: p.html };
+    }
+    const rule = RULE.get(key); if (!rule || !row) throw new NotFoundException('No such automatic email');
     const words = { ...row, ...edits };
     const ctx = this.ctx();
     let person: Who | null = null; let facts: Facts | null = null;
@@ -248,7 +287,20 @@ export class AutomationsService {
       total,
       rows: rows.map(({ automation, facts, ...r }) => ({ ...r, key: automation.key, summary: (facts as { summary?: string } | null)?.summary ?? null })),
       next: await this.upNext(),
+      owners: await this.owners.claimLog(),
+      ownersNext: await this.ownersNext(),
     };
+  }
+
+  /** The next few owners in line, for the admin page. */
+  private async ownersNext() {
+    const head = this.ownerLine.slice(0, 5);
+    if (!head.length) return [];
+    const rows = await this.prisma.managedListing.findMany({ where: { id: { in: head.map(([id]) => id) } }, select: { id: true, ownerName: true, property: { select: { name: true } }, rentListing: { select: { name: true } } } });
+    return head.map(([id, [kind]]) => {
+      const r = rows.find((x) => x.id === id);
+      return { listingId: id, kind, name: r?.property?.name ?? r?.rentListing?.name ?? 'A listing', owner: r?.ownerName ?? '' };
+    });
   }
 
   /** The next few people in line, for the admin page. */
@@ -291,6 +343,15 @@ export class AutomationsService {
     // Most useful first; within that, the order candidates came in (longest away first).
     line.sort((a, b) => RULE.get(a[1][0])!.priority - RULE.get(b[1][0])!.priority);
     this.line = line;
+    // Owners e-resi lists for, who haven't claimed their listing.
+    const rules: Partial<Record<ClaimKind, ClaimCopy>> = {};
+    for (const r of OWNER_RULES) {
+      const row = rows.find((x) => x.key === r.key);
+      if (row?.enabled) rules[r.kind] = { subject: row.subject, heading: row.heading, body: row.body, cooldownDays: row.cooldownDays, maxPerPerson: row.maxPerPerson };
+    }
+    this.ownerLine = Object.keys(rules).length
+      ? (await this.owners.claimCandidates(rules).catch((e) => { this.logger.error(`Owner reminders: ${(e as Error).message}`); return []; })).map((c) => [c.id, c.kinds] as [string, ClaimKind[]])
+      : [];
     this.filledAt = Date.now();
   }
 
@@ -339,12 +400,17 @@ export class AutomationsService {
       if (!s.enabled) { this.line = []; this.filledAt = 0; return; }
       const h = nairobiHour();
       if (h < s.startHour || h >= s.endHour) return;
-      if (Date.now() - this.filledAt > REFILL_MINUTES * 60_000 || (!this.line.length && Date.now() - this.filledAt > 5 * 60_000)) {
+      if (Date.now() - this.filledAt > REFILL_MINUTES * 60_000 || (!this.line.length && !this.ownerLine.length && Date.now() - this.filledAt > 5 * 60_000)) {
         await this.fill(s);
       }
-      if (Date.now() < this.nextAt || !this.line.length) return;
-      const sentToday = await this.prisma.automationSend.count({ where: { status: 'SENT', sentAt: { gte: nairobiMidnight() } } });
-      if (sentToday >= s.dailyLimit) return;
+      if (Date.now() < this.nextAt || (!this.line.length && !this.ownerLine.length)) return;
+      if ((await this.sentToday()) >= s.dailyLimit) return;
+      const wait = () => { this.nextAt = Date.now() + s.gapSeconds * 1000 * (0.7 + Math.random() * 0.6); };
+      // Owners first: there are few of them, and each reminder is days apart anyway.
+      for (let tries = 0; tries < 5 && this.ownerLine.length; tries += 1) {
+        const [id, kinds] = this.ownerLine.shift()!;
+        if (await this.sendOwner(id, kinds)) { wait(); return; }
+      }
       // Try a few people until one still fits; only an actual send starts the wait.
       for (let tries = 0; tries < 5 && this.line.length; tries += 1) {
         const [userId, keys] = this.line.shift()!;
@@ -361,6 +427,31 @@ export class AutomationsService {
     } finally {
       this.busy = false;
     }
+  }
+
+  /** Automatic emails sent today, to people on e-resi and to owners. */
+  private async sentToday() {
+    const since = nairobiMidnight();
+    const [a, b] = await Promise.all([
+      this.prisma.automationSend.count({ where: { status: 'SENT', sentAt: { gte: since } } }),
+      this.prisma.managedListingEmail.count({ where: { kind: { in: ['REMINDER', 'UNFINISHED'] }, ok: true, createdAt: { gte: since } } }),
+    ]);
+    return a + b;
+  }
+
+  /** One owner reminder, checked again first. True when it went out (or failed trying, so the wait still applies). */
+  private async sendOwner(id: string, kinds: ClaimKind[]) {
+    const rows = await this.rows();
+    const rules: Partial<Record<ClaimKind, ClaimCopy>> = {};
+    for (const r of OWNER_RULES) {
+      const row = rows.find((x) => x.key === r.key);
+      if (row?.enabled) rules[r.kind] = { subject: row.subject, heading: row.heading, body: row.body, cooldownDays: row.cooldownDays, maxPerPerson: row.maxPerPerson };
+    }
+    const still = (await this.owners.claimCandidates(rules)).find((c) => c.id === id);
+    const kind = kinds.find((k) => still?.kinds.includes(k));
+    if (!kind) return false;
+    await this.owners.sendClaimReminder(id, kind, rules[kind]!);
+    return true;
   }
 
   /** Check everything again for this person, then send the first email that still fits. */

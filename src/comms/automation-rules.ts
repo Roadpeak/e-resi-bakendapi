@@ -599,3 +599,38 @@ export const RULES: Rule[] = [
 ];
 
 export const RULE = new Map(RULES.map((r) => [r.key, r]));
+
+// ─── Owners e-resi lists for (not on e-resi yet) ─────────────────────────────
+
+export interface OwnerRule {
+  key: string; kind: 'REMINDER' | 'UNFINISHED'; name: string; when: string;
+  variables: { name: string; about: string }[]; defaults: Copy;
+}
+const OWNER_VARS = [
+  V('name', 'the listing'), V('firstName', 'the contact’s first name'), V('company', 'the owner'),
+  V('activity', 'its numbers since listing, or that it’s live and waiting'), V('since', 'how long it has been listed'),
+  V('views', 'total views'), V('who', '“buyers” or “tenants”'),
+];
+export const OWNER_RULES: OwnerRule[] = [
+  {
+    key: 'owner-claim-unfinished', kind: 'UNFINISHED', name: 'Nearly there',
+    when: 'They opened their claim link over a day ago but didn’t finish signing up. Sent once.',
+    variables: OWNER_VARS,
+    defaults: {
+      subject: 'You were nearly there with {{name}}', preheader: '', heading: 'Finish taking over {{name}}',
+      body: 'You opened the link to manage {{name}} on e-resi but didn’t finish signing up.\n\n{{activity}} Anything {{who}} send about it is kept for you, ready as soon as you sign up.\n\nIt only takes a couple of minutes. If something stopped you, contact us on e-resi.com and we’ll help.',
+      ctaLabel: 'Sign up and manage it', cooldownDays: 30, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'owner-claim-reminder', kind: 'REMINDER', name: 'Claim your listing',
+    when: 'Their listing has been live a week or more and they haven’t claimed it.',
+    variables: OWNER_VARS,
+    defaults: {
+      subject: '{{firstName}}, {{name}} is ready for you on e-resi', preheader: '', heading: '{{name}} is waiting for you',
+      body: '{{activity}}\n\nRight now our team looks after it and answers {{who}} for you. Sign up to take it over: see who is interested, reply to them yourself, and update prices, units and photos whenever you like.\n\nIt takes about two minutes, and the listing stays live exactly as it is.',
+      ctaLabel: 'Sign up and manage it', cooldownDays: 10, maxPerPerson: 3,
+    },
+  },
+];
+export const OWNER_RULE = new Map(OWNER_RULES.map((r) => [r.key, r]));

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { resolveAppUrl } from '../common/app-url.js';
+import { renderListingUpdate } from '../mail/templates/document.js';
 import { MailService } from '../mail/mail.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -14,7 +15,9 @@ const LEAD_EMAILS_PER_DAY = 5;
 const DAY = 86_400_000;
 const LIVE_PROPERTY = ['ACTIVE', 'OFF_PLAN', 'SOLD_OUT'];
 
-export type OwnerEmailKind = 'LISTED' | 'WEEKLY' | 'MILESTONE' | 'LEAD' | 'VIEWER';
+export type OwnerEmailKind = 'LISTED' | 'WEEKLY' | 'MILESTONE' | 'LEAD' | 'VIEWER' | 'REMINDER' | 'UNFINISHED';
+export type ClaimKind = 'REMINDER' | 'UNFINISHED';
+export interface ClaimCopy { subject: string; heading: string; body: string; cooldownDays: number; maxPerPerson: number | null }
 export type LeadKind = 'INQUIRY' | 'BOOKING' | 'CHAT' | 'VIEWER';
 
 const INCLUDE = {
@@ -95,15 +98,14 @@ export class ManagedMailService {
 
   // ─── Sending ──────────────────────────────────────────────────────────────
 
-  private async send(m: ManagedRow, kind: OwnerEmailKind, p: {
-    subject: string; heading: string; paragraphs: string[]; stats?: ListingStats;
-  }): Promise<boolean> {
+  /** What an owner email shows: words, numbers, the claim button and the way to stop them. */
+  private params(m: ManagedRow, p: { heading: string; paragraphs: string[]; stats?: ListingStats }) {
     const rent = !!m.rentListing;
     const first = m.contactName?.trim().split(/\s+/)[0] ?? m.ownerName;
     const claim = this.claimUrl(m);
     const hero = m.property?.heroImageUrl ?? m.rentListing?.heroImageUrl;
     const n = (v: number) => v.toLocaleString('en-KE');
-    const ok = await this.mail.sendListingUpdate(m.email!, p.subject, {
+    return {
       heading: p.heading,
       greeting: `Hi ${first},`,
       paragraphs: p.paragraphs,
@@ -119,7 +121,13 @@ export class ManagedMailService {
       footnote: `You're getting this because the e-resi team listed ${this.nameOf(m)} with you as the contact. `
         + 'If that is a mistake, contact us on e-resi.com and we will correct it.',
       unsubscribeUrl: `${this.appUrl}/claim/${m.code}?stop=1`,
-    });
+    };
+  }
+
+  private async send(m: ManagedRow, kind: OwnerEmailKind, p: {
+    subject: string; heading: string; paragraphs: string[]; stats?: ListingStats;
+  }): Promise<boolean> {
+    const ok = await this.mail.sendListingUpdate(m.email!, p.subject, this.params(m, p));
     await this.prisma.managedListingEmail.create({
       data: { listingId: m.id, kind, subject: p.subject, sentTo: m.email!, ok },
     }).catch((e) => this.logger.error(`Log ${kind} for ${m.id}: ${(e as Error).message}`));
@@ -245,6 +253,120 @@ export class ManagedMailService {
     } catch (e) {
       this.logger.error(`Lead on managed listing: ${(e as Error).message}`);
     }
+  }
+
+  // ─── Claim reminders (sent one at a time by Emails → Automatic) ─────────
+
+  /** {{name}} and friends for a reminder, from the listing's real numbers. */
+  private async claimVars(m: ManagedRow) {
+    const stats = await this.stats(m);
+    const since = m.listedEmailAt ?? m.createdAt;
+    const days = Math.max(1, Math.floor((Date.now() - since.getTime()) / DAY));
+    const ago = days >= 14 ? `${Math.floor(days / 7)} weeks` : `${days} day${days === 1 ? '' : 's'}`;
+    const who = m.rentListing ? 'tenants' : 'buyers';
+    const n = (v: number, one: string, many: string) => `${v.toLocaleString('en-KE')} ${v === 1 ? one : many}`;
+    const bits = [stats.views && n(stats.views, 'view', 'views'), stats.enquiries && n(stats.enquiries, 'enquiry', 'enquiries'), stats.viewings && n(stats.viewings, 'viewing request', 'viewing requests')].filter(Boolean) as string[];
+    const activity = bits.length
+      ? `Since we listed it ${ago} ago, it has had ${bits.length > 1 ? `${bits.slice(0, -1).join(', ')} and ${bits.at(-1)}` : bits[0]}.`
+      : `It has been live on e-resi for ${ago}, ready for ${who} to find.`;
+    return {
+      stats, active: stats.views + stats.enquiries + stats.viewings > 0,
+      vars: { name: this.nameOf(m), firstName: m.contactName?.trim().split(/\s+/)[0] ?? m.ownerName, company: m.ownerName, who, since: ago, views: stats.views.toLocaleString('en-KE'), activity },
+    };
+  }
+
+  private fillCopy(text: string, vars: Record<string, string>) {
+    return text.replace(/\{\{\s*(\w+)\s*\}\}/g, (all, k: string) => vars[k] ?? all);
+  }
+
+  /**
+   * Listings whose owner may get a reminder now, with the kinds that fit, most
+   * useful first. Owners who opened their claim link get the "nearly there"
+   * one; everyone gets at most `max` reminders, `cooldownDays` apart, never
+   * within two days of any other e-resi email about the listing.
+   */
+  async claimCandidates(rules: Partial<Record<ClaimKind, ClaimCopy>>): Promise<{ id: string; kinds: ClaimKind[]; label: string }[]> {
+    const rows = await this.prisma.managedListing.findMany({
+      where: { ...this.reachable, listedEmailAt: { not: null } },
+      include: { ...INCLUDE, emails: { where: { ok: true }, select: { kind: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 60 } },
+      orderBy: { createdAt: 'asc' }, take: 1000,
+    });
+    const now = Date.now();
+    const out: { id: string; kinds: ClaimKind[]; label: string }[] = [];
+    // One owner may have several listings: their newest email about any of them counts, and one reminder per round.
+    const lastTo = new Map<string, number>();
+    for (const m of rows) {
+      const k = m.email!.toLowerCase(); const t = m.emails[0]?.createdAt.getTime() ?? 0;
+      if (t > (lastTo.get(k) ?? 0)) lastTo.set(k, t);
+    }
+    const queued = new Set<string>();
+    for (const m of rows) {
+      if (!this.isLive(m)) continue;
+      // A rental inside a development e-resi also runs is claimed together with it.
+      if (m.rentListing?.property?.managed?.status === 'MANAGED') continue;
+      const address = m.email!.toLowerCase();
+      if (queued.has(address) || now - (lastTo.get(address) ?? 0) < 2 * DAY) continue;
+      const kinds: ClaimKind[] = [];
+      const fits = (kind: ClaimKind) => {
+        const rule = rules[kind]; if (!rule) return false;
+        const sent = m.emails.filter((e) => e.kind === kind);
+        if (rule.maxPerPerson !== null && sent.length >= rule.maxPerPerson) return false;
+        return !sent[0] || now - sent[0].createdAt.getTime() >= rule.cooldownDays * DAY;
+      };
+      const opened = m.openedAt?.getTime() ?? 0;
+      if (opened && now - opened >= DAY && now - opened <= 30 * DAY && fits('UNFINISHED')) kinds.push('UNFINISHED');
+      const listed = m.listedEmailAt!.getTime();
+      const lastNudge = m.emails.find((e) => e.kind === 'REMINDER' || e.kind === 'LISTED')?.createdAt.getTime() ?? listed;
+      const cooldown = (rules.REMINDER?.cooldownDays ?? 10) * DAY;
+      if (now - listed >= 7 * DAY && now - lastNudge >= Math.min(cooldown, 7 * DAY) && now - opened >= 3 * DAY && fits('REMINDER')) kinds.push('REMINDER');
+      if (kinds.length) { out.push({ id: m.id, kinds, label: `${this.nameOf(m)} (${m.ownerName})` }); queued.add(address); }
+    }
+    return out;
+  }
+
+  /** Checks again and sends one reminder. True when it went out. */
+  async sendClaimReminder(id: string, kind: ClaimKind, copy: ClaimCopy): Promise<boolean> {
+    const m = await this.load(id);
+    if (!m || !this.canEmail(m) || !this.isLive(m)) return false;
+    const { stats, active, vars } = await this.claimVars(m);
+    return this.send(m, kind, {
+      subject: this.fillCopy(copy.subject, vars), heading: this.fillCopy(copy.heading, vars),
+      paragraphs: this.fillCopy(copy.body, vars).split(/\n{2,}/).map((x) => x.trim()).filter(Boolean),
+      ...(active && { stats }),
+    });
+  }
+
+  /** The email as one owner would get it, for the admin preview; an example when there are none. */
+  async previewClaimReminder(copy: Pick<ClaimCopy, 'subject' | 'heading' | 'body'>, id?: string) {
+    const m = id ? await this.load(id) : await this.prisma.managedListing.findFirst({ where: { status: 'MANAGED', listedEmailAt: { not: null } }, include: INCLUDE, orderBy: { listedEmailAt: 'asc' } });
+    const example = { name: 'Riverside Gardens', firstName: 'Amina', company: 'Amina Homes', who: 'buyers', since: '3 weeks', views: '312', activity: 'Since we listed it 3 weeks ago, it has had 312 views, 4 enquiries and 2 viewing requests.' };
+    const sample: ListingStats = { views: 312, visitors: 205, enquiries: 4, viewings: 2, contactTaps: 9 };
+    if (!m) {
+      return {
+        real: false, name: 'Riverside Gardens (example)', subject: this.fillCopy(copy.subject, example),
+        html: renderListingUpdate({
+          heading: this.fillCopy(copy.heading, example), greeting: 'Hi Amina,', paragraphs: this.fillCopy(copy.body, example).split(/\n{2,}/),
+          imageUrl: null, stats: [{ label: 'Views', value: '312' }, { label: 'Visitors', value: '205' }, { label: 'Enquiries', value: '4' }, { label: 'Viewing requests', value: '2' }],
+          cta: { label: 'Sign up and manage it', url: `${this.appUrl}/claim/example` }, secondaryCta: { label: 'See the property on e-resi', url: this.appUrl },
+          footnote: 'You’re getting this because the e-resi team listed Riverside Gardens with you as the contact.', unsubscribeUrl: '#',
+        }),
+        sample,
+      };
+    }
+    const { stats, active, vars } = await this.claimVars(m);
+    return {
+      real: true, name: `${this.nameOf(m)} (${m.ownerName})`, subject: this.fillCopy(copy.subject, vars),
+      html: renderListingUpdate(this.params(m, { heading: this.fillCopy(copy.heading, vars), paragraphs: this.fillCopy(copy.body, vars).split(/\n{2,}/).filter(Boolean), ...(active && { stats }) })),
+    };
+  }
+
+  /** Recent reminders, for the admin log. */
+  async claimLog(take = 30) {
+    const rows = await this.prisma.managedListingEmail.findMany({
+      where: { kind: { in: ['REMINDER', 'UNFINISHED'] } }, orderBy: { createdAt: 'desc' }, take,
+      include: { listing: { include: INCLUDE } },
+    });
+    return rows.map((r) => ({ id: r.id, kind: r.kind, subject: r.subject, ok: r.ok, at: r.createdAt, listingId: r.listingId, name: this.nameOf(r.listing), owner: r.listing.ownerName, claimed: r.listing.status !== 'MANAGED' }));
   }
 
   // ─── Scheduled ────────────────────────────────────────────────────────────
