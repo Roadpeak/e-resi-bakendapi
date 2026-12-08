@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { CommsModule } from './comms/comms.module.js';
+import { AdvisorModule } from './advisor/advisor.module.js';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { AdminModule } from './admin/admin.module.js';
 import { InvitesModule } from './invites/invites.module.js';
@@ -79,6 +80,7 @@ import { AppService } from './app.service.js';
     NotificationsModule,
     BillingModule,
     CommsModule,
+    AdvisorModule,
     ChatModule,
     AnalyticsModule,
     TrafficModule,

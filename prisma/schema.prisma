@@ -3384,9 +3384,9 @@ model EmailRecipient {
 /// (away for a while, unanswered enquiries, a good week...). One row per kind;
 /// the rules live in code, the words are editable in admin.
 model EmailAutomation {
-  id           String   @id @default(cuid())
-  key          String   @unique
-  enabled      Boolean  @default(true)
+  id           String           @id @default(cuid())
+  key          String           @unique
+  enabled      Boolean          @default(true)
   subject      String
   preheader    String?
   heading      String
@@ -3398,10 +3398,10 @@ model EmailAutomation {
   cooldownDays Int
   /// Most times one person ever gets it; null means no limit.
   maxPerPerson Int?
-  sent         Int      @default(0)
-  opened       Int      @default(0)
-  clicked      Int      @default(0)
-  updatedAt    DateTime @updatedAt
+  sent         Int              @default(0)
+  opened       Int              @default(0)
+  clicked      Int              @default(0)
+  updatedAt    DateTime         @updatedAt
   sends        AutomationSend[]
 }
 
@@ -3428,4 +3428,60 @@ model AutomationSend {
   @@index([userId, sentAt])
   @@index([automationId, sentAt])
   @@index([sentAt])
+}
+
+/// A chat with the e-resi Property Advisor. `messages` is the exact history
+/// sent to the model, only ever appended to.
+model AdvisorConversation {
+  id         String        @id @default(cuid())
+  /// Signed-in person, when there is one.
+  userId     String?
+  /// Visitors prove a conversation is theirs with this.
+  secret     String
+  /// Hashed network address, for daily limits on visitors.
+  visitorKey String?
+  title      String?
+  /// Page they started from, e.g. /riverside-gardens.
+  startedOn  String?
+  messages   Json
+  /// What the person saw: their questions, the replies and the cards.
+  transcript Json
+  turns      Int           @default(0)
+  costMicros Int           @default(0)
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+  turnsLog   AdvisorTurn[]
+
+  @@index([userId, updatedAt])
+  @@index([updatedAt])
+}
+
+/// One question and its answer: for limits, usage and cost.
+model AdvisorTurn {
+  id             String              @id @default(cuid())
+  conversationId String
+  conversation   AdvisorConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  userId         String?
+  visitorKey     String?
+  inputTokens    Int                 @default(0)
+  outputTokens   Int                 @default(0)
+  cacheRead      Int                 @default(0)
+  cacheWrite     Int                 @default(0)
+  costMicros     Int                 @default(0)
+  tools          String[]
+  /// ok, error, refused or limited.
+  outcome        String              @default("ok")
+  createdAt      DateTime            @default(now())
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([visitorKey, createdAt])
+}
+
+/// The advisor's reference guide, when an admin has edited it.
+model AdvisorGuide {
+  id          String   @id @default("guide")
+  body        String
+  updatedById String?
+  updatedAt   DateTime @updatedAt
 }
