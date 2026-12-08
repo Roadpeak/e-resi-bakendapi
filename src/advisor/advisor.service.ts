@@ -171,6 +171,7 @@ export class AdvisorService {
     const cards: Card[] = [];
     let answer = '';
     let outcome = 'ok';
+    let failure: string | null = null;
     let retries = 0;
 
     try {
@@ -230,7 +231,8 @@ export class AdvisorService {
       if (signal.aborted) { outcome = 'cancelled'; }
       else {
         outcome = 'error';
-        this.logger.error(`Advisor turn failed: ${e instanceof Anthropic.APIError ? `${e.status} ${e.message}` : (e as Error).message}`);
+        failure = (e instanceof Anthropic.APIError ? `${e.status ?? ''} ${e.message}` : (e as Error).message).trim().slice(0, 500);
+        this.logger.error(`Advisor turn failed: ${failure}`);
       }
     }
 
@@ -244,7 +246,7 @@ export class AdvisorService {
     const turnLinks = Object.fromEntries([...final.matchAll(REF)].map((m) => [m[1], links[m[1]] ?? (known.get(m[1]) && { title: known.get(m[1])!.title, url: known.get(m[1])!.url })]).filter(([, v]) => v));
     const now = new Date().toISOString();
     await this.prisma.$transaction([
-      this.prisma.advisorTurn.create({ data: { conversationId: conv.id, userId: who.userId, visitorKey: vk, inputTokens: usage.input, outputTokens: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, costMicros, tools: usedTools, outcome } }),
+      this.prisma.advisorTurn.create({ data: { conversationId: conv.id, userId: who.userId, visitorKey: vk, inputTokens: usage.input, outputTokens: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite, costMicros, tools: usedTools, outcome, error: failure } }),
       this.prisma.advisorConversation.update({
         where: { id: conv.id },
         data: {
@@ -298,8 +300,10 @@ export class AdvisorService {
       const d = daily.get(t.createdAt.toISOString().slice(0, 10)); if (d) { d.questions += 1; d.cost += t.costMicros / 1_000_000; }
       for (const n of new Set(t.tools)) toolCount[n] = (toolCount[n] ?? 0) + 1;
     }
+    const lastError = await this.prisma.advisorTurn.findFirst({ where: { outcome: 'error', error: { not: null } }, orderBy: { createdAt: 'desc' }, select: { error: true, createdAt: true } });
     return {
       ...(await this.status()),
+      lastError,
       today: { questions: today._count._all, costUsd: (today._sum.costMicros ?? 0) / 1e6 },
       month: { questions: monthAgg._count._all, costUsd: (monthAgg._sum.costMicros ?? 0) / 1e6 },
       budgetUsd, conversations30: people,

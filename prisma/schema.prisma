@@ -3471,6 +3471,8 @@ model AdvisorTurn {
   tools          String[]
   /// ok, error, refused or limited.
   outcome        String              @default("ok")
+  /// What went wrong, for the admin page (never shown to visitors).
+  error          String?
   createdAt      DateTime            @default(now())
 
   @@index([createdAt])
