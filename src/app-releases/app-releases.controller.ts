@@ -1,5 +1,6 @@
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, NotFoundException, Param, Post, UseGuards } from '@nestjs/common';
 import { SupportThrottlerGuard } from '../support/support-throttler.guard.js';
+import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard.js';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
@@ -63,15 +64,21 @@ export class AppReleasesController {
    * is opened counts once. Repeats are ignored by the unique index.
    */
   @Public()
-  @UseGuards(SupportThrottlerGuard)
+  @UseGuards(SupportThrottlerGuard, OptionalJwtGuard)
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('ping')
-  async ping(@Body() dto: AppPingDto) {
-    const base = { platform: dto.platform, installId: dto.installId, version: dto.version, build: dto.build };
+  async ping(@Body() dto: AppPingDto, @CurrentUser() user: { id: string } | null) {
+    const userId = user?.id ?? null;
+    const day = nairobiDay();
+    const base = { platform: dto.platform, installId: dto.installId, version: dto.version, build: dto.build, userId };
     await this.prisma.appEvent.createMany({
-      data: [{ ...base, kind: 'INSTALL', day: 'install' }, { ...base, kind: 'OPEN', day: nairobiDay() }],
+      data: [{ ...base, kind: 'INSTALL', day: 'install' }, { ...base, kind: 'OPEN', day }],
       skipDuplicates: true,
     });
+    // Signed in after today's first open (or switched account): today counts for them.
+    if (userId) {
+      await this.prisma.appEvent.updateMany({ where: { installId: dto.installId, kind: 'OPEN', day, NOT: { userId } }, data: { userId, version: dto.version, build: dto.build } });
+    }
     return { ok: true };
   }
 }
@@ -115,7 +122,29 @@ export class AdminAppReleasesController {
     const rows = await this.prisma.appEvent.findMany({ where: { kind: 'DOWNLOAD', createdAt: { gte: since(30) } }, select: { createdAt: true } });
     const perDay: Record<string, number> = {};
     for (const r of rows) { const d = new Date(r.createdAt.getTime() + 3 * 3_600_000).toISOString().slice(0, 10); perDay[d] = (perDay[d] ?? 0) + 1; }
+    // Signed-in people using the app, most recent first.
+    const opens = await this.prisma.appEvent.findMany({
+      where: { kind: 'OPEN', userId: { not: null }, createdAt: { gte: since(90) } }, orderBy: { createdAt: 'desc' },
+      select: { userId: true, platform: true, version: true, createdAt: true }, take: 20_000,
+    });
+    const perUser = new Map<string, { last: Date; platform: string; version: string | null; days: number }>();
+    for (const e of opens) {
+      const u = perUser.get(e.userId!);
+      if (u) u.days += 1; else perUser.set(e.userId!, { last: e.createdAt, platform: e.platform, version: e.version, days: 1 });
+    }
+    const ids = [...perUser.keys()].slice(0, 300);
+    const people = ids.length ? await this.prisma.user.findMany({
+      where: { id: { in: ids } }, select: { id: true, firstName: true, lastName: true, email: true, role: true, avatarUrl: true },
+    }) : [];
+    const users = ids.map((id) => {
+      const p = people.find((x) => x.id === id); const u = perUser.get(id)!;
+      return p && { id, name: `${p.firstName} ${p.lastName}`.trim() || p.email, email: p.email, role: p.role, avatarUrl: p.avatarUrl,
+        platform: u.platform, version: u.version, lastOpenedAt: u.last, daysActive: u.days };
+    }).filter(Boolean);
+    const anonymousToday = await this.prisma.appEvent.count({ where: { kind: 'OPEN', day: nairobiDay(), userId: null } });
+
     return {
+      users, signedInUsers: perUser.size, anonymousToday,
       downloads: { total: downloads, week: downloads7, month: downloads30, perDay },
       installs: { total: installs, week: installs7, android: installsAndroid, ios: installsIos },
       active: { today: active1, week: active7, month: active30 },

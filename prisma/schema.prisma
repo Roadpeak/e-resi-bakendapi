@@ -3546,6 +3546,8 @@ model AppEvent {
   /// DOWNLOAD | INSTALL | OPEN
   kind       String
   installId  String?
+  /// The account signed in on the phone when it was opened, if any.
+  userId     String?
   version    String?
   build      Int?
   /// Calendar day (Nairobi) an OPEN counts for, so a phone counts once a day.
@@ -3555,6 +3557,7 @@ model AppEvent {
   @@unique([installId, kind, day])
   @@index([kind, createdAt])
   @@index([platform, kind])
+  @@index([userId, createdAt])
 }
 
 model AppRelease {
