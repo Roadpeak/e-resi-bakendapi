@@ -117,4 +117,5 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get advisorGuide() { return prismaInstance.advisorGuide; }
   get advisorAnswer() { return prismaInstance.advisorAnswer; }
   get appRelease() { return prismaInstance.appRelease; }
+  get appEvent() { return prismaInstance.appEvent; }
 }

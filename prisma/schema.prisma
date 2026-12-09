@@ -3537,6 +3537,26 @@ model AdvisorAnswer {
 /// A build of the phone app people can download straight from e-resi.com
 /// (Android only: iPhones install from the App Store). The newest build is
 /// the one the Get the app page offers and the app compares itself with.
+/// What happens with the phone app: a download from e-resi.com, a first
+/// launch (install) and a daily open. `installId` is a random id the app makes
+/// on first launch; nothing personal is kept.
+model AppEvent {
+  id         String   @id @default(cuid())
+  platform   String
+  /// DOWNLOAD | INSTALL | OPEN
+  kind       String
+  installId  String?
+  version    String?
+  build      Int?
+  /// Calendar day (Nairobi) an OPEN counts for, so a phone counts once a day.
+  day        String?
+  createdAt  DateTime @default(now())
+
+  @@unique([installId, kind, day])
+  @@index([kind, createdAt])
+  @@index([platform, kind])
+}
+
 model AppRelease {
   id          String   @id @default(cuid())
   platform    String   @default("ANDROID")

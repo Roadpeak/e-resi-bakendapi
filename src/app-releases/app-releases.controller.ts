@@ -1,7 +1,9 @@
-import { BadRequestException, Body, ConflictException, Controller, Delete, Get, NotFoundException, Param, Post } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Delete, Get, NotFoundException, Param, Post, UseGuards } from '@nestjs/common';
+import { SupportThrottlerGuard } from '../support/support-throttler.guard.js';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
-import { IsInt, IsNotEmpty, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { Public } from '../common/decorators/public.decorator.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
@@ -15,6 +17,17 @@ export class CreateAppReleaseDto {
   @IsInt() @Min(1) sizeBytes: number;
   @IsOptional() @IsString() @MaxLength(2000) notes?: string;
 }
+
+export class AppPingDto {
+  @IsIn(['android', 'ios']) platform: 'android' | 'ios';
+  /** Random id the app makes on first launch. */
+  @IsString() @Matches(/^[A-Za-z0-9-]{16,64}$/) installId: string;
+  @IsOptional() @IsString() @MaxLength(20) version?: string;
+  @IsOptional() @IsInt() @Min(0) @Max(2_000_000_000) build?: number;
+}
+
+/** Nairobi calendar day, so a phone opening the app counts once a day. */
+const nairobiDay = () => new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10);
 
 const shape = (r: { id: string; version: string; build: number; url: string; sizeBytes: number; notes: string | null; createdAt: Date }) => ({
   id: r.id, version: r.version, build: r.build, url: r.url, sizeBytes: r.sizeBytes, notes: r.notes, publishedAt: r.createdAt,
@@ -33,6 +46,34 @@ export class AppReleasesController {
     const r = await this.prisma.appRelease.findFirst({ where: { platform: 'ANDROID' }, orderBy: { build: 'desc' } });
     return r ? shape(r) : null;
   }
+
+  /** Someone used e-resi.com/app/android (the web counts it; link-preview bots are left out there). */
+  @Public()
+  @UseGuards(SupportThrottlerGuard)
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Post('android/downloads')
+  async download() {
+    const r = await this.prisma.appRelease.findFirst({ where: { platform: 'ANDROID' }, orderBy: { build: 'desc' }, select: { version: true, build: true } });
+    await this.prisma.appEvent.create({ data: { platform: 'android', kind: 'DOWNLOAD', version: r?.version, build: r?.build } });
+    return { ok: true };
+  }
+
+  /**
+   * The app's own ping: first launch counts as an install, and every day it
+   * is opened counts once. Repeats are ignored by the unique index.
+   */
+  @Public()
+  @UseGuards(SupportThrottlerGuard)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Post('ping')
+  async ping(@Body() dto: AppPingDto) {
+    const base = { platform: dto.platform, installId: dto.installId, version: dto.version, build: dto.build };
+    await this.prisma.appEvent.createMany({
+      data: [{ ...base, kind: 'INSTALL', day: 'install' }, { ...base, kind: 'OPEN', day: nairobiDay() }],
+      skipDuplicates: true,
+    });
+    return { ok: true };
+  }
 }
 
 @ApiTags('Admin')
@@ -41,6 +82,46 @@ export class AppReleasesController {
 @Controller('admin/app-releases')
 export class AdminAppReleasesController {
   constructor(private readonly prisma: PrismaService, private readonly storage: StorageService) {}
+
+  @Get('stats')
+  @ApiOperation({ summary: 'Admin: app downloads, installs and phones using it' })
+  async stats() {
+    const DAY = 86_400_000;
+    const since = (d: number) => new Date(Date.now() - d * DAY);
+    const count = (kind: string, days?: number, platform?: string) => this.prisma.appEvent.count({
+      where: { kind, ...(days ? { createdAt: { gte: since(days) } } : {}), ...(platform ? { platform } : {}) },
+    });
+    const active = async (days: number) => (await this.prisma.appEvent.groupBy({
+      by: ['installId'], where: { kind: 'OPEN', createdAt: { gte: since(days) } },
+    })).length;
+    const [downloads, downloads7, downloads30, installs, installs7, installsAndroid, installsIos, active1, active7, active30] = await Promise.all([
+      count('DOWNLOAD'), count('DOWNLOAD', 7), count('DOWNLOAD', 30),
+      count('INSTALL'), count('INSTALL', 7), count('INSTALL', undefined, 'android'), count('INSTALL', undefined, 'ios'),
+      active(1), active(7), active(30),
+    ]);
+    // Phones by the version they last opened, newest first.
+    const last = await this.prisma.appEvent.findMany({
+      where: { kind: 'OPEN', createdAt: { gte: since(30) } }, orderBy: { createdAt: 'desc' },
+      select: { installId: true, platform: true, version: true, build: true }, take: 20_000,
+    });
+    const seen = new Set<string>(); const byVersion = new Map<string, number>();
+    for (const e of last) {
+      if (!e.installId || seen.has(e.installId)) continue;
+      seen.add(e.installId);
+      const k = `${e.platform === 'ios' ? 'iPhone' : 'Android'} ${e.version ?? '?'}${e.build ? ` (${e.build})` : ''}`;
+      byVersion.set(k, (byVersion.get(k) ?? 0) + 1);
+    }
+    // Downloads per day, last 30 days.
+    const rows = await this.prisma.appEvent.findMany({ where: { kind: 'DOWNLOAD', createdAt: { gte: since(30) } }, select: { createdAt: true } });
+    const perDay: Record<string, number> = {};
+    for (const r of rows) { const d = new Date(r.createdAt.getTime() + 3 * 3_600_000).toISOString().slice(0, 10); perDay[d] = (perDay[d] ?? 0) + 1; }
+    return {
+      downloads: { total: downloads, week: downloads7, month: downloads30, perDay },
+      installs: { total: installs, week: installs7, android: installsAndroid, ios: installsIos },
+      active: { today: active1, week: active7, month: active30 },
+      versions: [...byVersion.entries()].map(([version, phones]) => ({ version, phones })).sort((a, b) => b.phones - a.phones),
+    };
+  }
 
   @Get()
   @ApiOperation({ summary: 'Admin: Android app builds published on the site' })
