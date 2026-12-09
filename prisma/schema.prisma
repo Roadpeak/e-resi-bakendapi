@@ -86,6 +86,15 @@ enum UnitStatus {
 /// Who runs an owner-listed unit's rental: the investor themselves, the
 /// building's developer (left with them to manage), or a letting agent the
 /// owner engaged.
+/// Who a listing e-resi runs belongs to. Agencies and agents take theirs into
+/// an agent account; developers and landlords into a developer account.
+enum ManagedOwnerKind {
+  DEVELOPER
+  AGENCY
+  AGENT
+  LANDLORD
+}
+
 enum RentManagerKind {
   OWNER
   DEVELOPER
@@ -555,6 +564,7 @@ model AgentProfile {
   /// Leads this agent introduced. These are what a partnership is measured
   /// on — without them neither side can see what the relationship produced.
   attributedInquiries    Inquiry[]
+  managedTakenOver       ManagedListing[] @relation("ManagedTransferredToAgent")
   attributedBookings     Booking[]
   attributedReservations Reservation[]
 
@@ -3207,7 +3217,9 @@ model ManagedListing {
   rentListingId String?              @unique
   rentListing   RentListing?         @relation(fields: [rentListingId], references: [id], onDelete: Cascade)
 
-  /// Developer company, or the landlord's name.
+  /// Developer company, agency, agent or landlord.
+  ownerKind   ManagedOwnerKind @default(DEVELOPER)
+  /// Developer company, agency, agent or the landlord's name.
   ownerName   String
   contactName String?
   /// Where listing and performance emails go. Never shown publicly.
@@ -3240,6 +3252,9 @@ model ManagedListing {
   transferredAt   DateTime?
   transferredToId String?
   transferredTo   DeveloperProfile? @relation(fields: [transferredToId], references: [id], onDelete: SetNull)
+  /// Set instead of transferredToId when an agency or agent took it over.
+  transferredToAgentId String?
+  transferredToAgent   AgentProfile? @relation("ManagedTransferredToAgent", fields: [transferredToAgentId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

@@ -1,7 +1,7 @@
 import {
   BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException,
 } from '@nestjs/common';
-import { KybStatus, Prisma, UserRole } from '@prisma/client';
+import { AgentSpecialty, KybStatus, Prisma, UserRole, type ManagedOwnerKind } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import type { Response } from 'express';
 import { AuthService } from '../auth/auth.service.js';
@@ -16,6 +16,13 @@ import { claimCode, contactData } from './managed-contact.js';
 import { ManagedMailService, type ManagedRow } from './managed-mail.service.js';
 
 const DAY = 86_400_000;
+
+/** Agencies and agents take their listings into an agent account. */
+const agentSide = (k: ManagedOwnerKind) => k === 'AGENCY' || k === 'AGENT';
+type Taker = { kind: 'DEVELOPER'; id: string } | { kind: 'AGENT'; id: string };
+const SPECIALTIES: AgentSpecialty[] = [
+  AgentSpecialty.APARTMENT_RENTAL, AgentSpecialty.APARTMENT_PURCHASE, AgentSpecialty.VILLA_RENTAL, AgentSpecialty.VILLA_PURCHASE,
+];
 
 /**
  * Developments and rentals the e-resi team lists for someone else.
@@ -38,7 +45,7 @@ export class ManagedListingsService {
 
   // ─── Admin: read ──────────────────────────────────────────────────────────
 
-  private async shape(m: ManagedRow & { transferredTo?: { id: string; companyName: string } | null }) {
+  private async shape(m: ManagedRow & { transferredTo?: { id: string; companyName: string } | null; transferredToAgent?: { id: string; displayName: string } | null }) {
     const [total, week] = await Promise.all([
       this.mailer.stats(m), this.mailer.stats(m, new Date(Date.now() - 7 * DAY)),
     ]);
@@ -56,7 +63,7 @@ export class ManagedListingsService {
       claimUrl: m.status === 'MANAGED' ? this.mailer.claimUrl(m) : null,
       /** Rentals in a development e-resi runs are handed over with it. */
       movesWithDevelopment: rentListing?.property?.managed?.status === 'MANAGED',
-      transferredTo: m.transferredTo ?? null,
+      transferredTo: m.transferredTo ?? (m.transferredToAgent ? { id: m.transferredToAgent.id, companyName: m.transferredToAgent.displayName, agent: true } : null),
       stats: { total, week },
     };
   }
@@ -70,6 +77,7 @@ export class ManagedListingsService {
       },
     },
     transferredTo: { select: { id: true, companyName: true } },
+    transferredToAgent: { select: { id: true, displayName: true } },
   } satisfies Prisma.ManagedListingInclude;
 
   async list(query: ListManagedDto) {
@@ -250,17 +258,27 @@ export class ManagedListingsService {
    * Make a listing an ordinary one of this developer's. Its rentals, leads
    * and open chats move with it, then its listing fee starts as theirs.
    */
-  private async handOver(start: ManagedRow, developerId: string) {
+  private async handOver(start: ManagedRow, to: Taker) {
     const m = await this.rootOf(start);
     this.assertManaged(m);
-    const dev = await this.prisma.developerProfile.findUnique({
-      where: { id: developerId }, select: { id: true, userId: true, companyName: true, user: { select: { isActive: true } } },
-    });
-    if (!dev) throw new NotFoundException('Developer account not found');
-    if (!dev.user.isActive) throw new BadRequestException('That account is suspended');
+    const acct = to.kind === 'DEVELOPER'
+      ? await this.prisma.developerProfile.findUnique({ where: { id: to.id }, select: { id: true, userId: true, companyName: true, user: { select: { isActive: true } } } })
+        .then((d) => d && { id: d.id, userId: d.userId, name: d.companyName, active: d.user.isActive })
+      : await this.prisma.agentProfile.findUnique({ where: { id: to.id }, select: { id: true, userId: true, displayName: true, user: { select: { isActive: true } } } })
+        .then((d) => d && { id: d.id, userId: d.userId, name: d.displayName, active: d.user.isActive });
+    if (!acct) throw new NotFoundException(to.kind === 'DEVELOPER' ? 'Developer account not found' : 'Agent account not found');
+    if (!acct.active) throw new BadRequestException('That account is suspended');
 
     const unowned = { developerId: null, listedByAgentId: null };
-    const done = { status: 'TRANSFERRED' as const, transferredAt: new Date(), transferredToId: dev.id };
+    const done = {
+      status: 'TRANSFERRED' as const, transferredAt: new Date(),
+      ...(to.kind === 'DEVELOPER' ? { transferredToId: acct.id } : { transferredToAgentId: acct.id }),
+    };
+    // Who the listing belongs to from now on: a developer, or the agency/agent letting or selling it.
+    const saleOwner = to.kind === 'DEVELOPER' ? { developerId: acct.id, developerName: null } : { listedByAgentId: acct.id };
+    const rentOwner = to.kind === 'DEVELOPER'
+      ? { developerId: acct.id }
+      : { listedByAgentId: acct.id, managerKind: 'AGENT' as const, managingAgentId: acct.id };
 
     await this.prisma.$transaction(async (tx) => {
       // Guarded on status, so two people using the link at once can't both win.
@@ -272,7 +290,7 @@ export class ManagedListingsService {
         const moved = await tx.property.updateMany({
           where: { id: m.propertyId, ...unowned },
           data: {
-            developerId: dev.id, developerName: null,
+            ...saleOwner,
             // Nothing was billed while e-resi ran it: start from a clean slate.
             listingPlan: null, listingPaidThrough: null, listingOneTimePaidAt: null,
             listingGraceEndsAt: null, listingPendingPlan: null, listingPendingPlanAt: null, listingInvoiceId: null,
@@ -286,7 +304,7 @@ export class ManagedListingsService {
         rentIds = [m.rentListingId!];
       }
       if (rentIds.length) {
-        const moved = await tx.rentListing.updateMany({ where: { id: { in: rentIds }, ...unowned }, data: { developerId: dev.id } });
+        const moved = await tx.rentListing.updateMany({ where: { id: { in: rentIds }, ...unowned }, data: rentOwner });
         if (!m.propertyId && !moved.count) throw new ConflictException('This listing already belongs to another account');
         await tx.managedListing.updateMany({ where: { rentListingId: { in: rentIds }, status: 'MANAGED' }, data: done });
       }
@@ -295,9 +313,9 @@ export class ManagedListingsService {
       await tx.conversation.updateMany({
         where: {
           OR: [...(m.propertyId ? [{ propertyId: m.propertyId }] : []), { rentListingId: { in: rentIds } }],
-          agentId: null, counterparty: { role: UserRole.ADMIN }, initiatorId: { not: dev.userId },
+          agentId: null, counterparty: { role: UserRole.ADMIN }, initiatorId: { not: acct.userId },
         },
-        data: { counterpartyId: dev.userId },
+        data: { counterpartyId: acct.userId },
       });
     });
 
@@ -311,15 +329,20 @@ export class ManagedListingsService {
       });
     }
     const name = this.mailer.nameOf(m);
-    const path = m.property ? `/dashboard/properties/${m.property.slug}` : `/dashboard/rentals/${m.rentListing!.slug}`;
-    return { id: m.id, name, path, billing, developer: dev };
+    const portal = to.kind === 'DEVELOPER' ? '/dashboard' : '/agent';
+    const path = m.property
+      ? (to.kind === 'DEVELOPER' ? `/dashboard/properties/${m.property.slug}` : `/agent/listings/${m.property.slug}`)
+      : `${portal}/rentals/${m.rentListing!.slug}`;
+    return { id: m.id, name, path, billing, owner: { userId: acct.userId, name: acct.name } };
   }
 
   /** The team hands it to an account that already exists. */
-  async transfer(id: string, developerId: string) {
-    const r = await this.handOver(await this.row({ id }), developerId);
-    void this.events.listingHandedOver(r.developer.userId, r.name, r.path, this.billingNote(r.billing));
-    return { ...(await this.get(r.id)), handedOverTo: r.developer.companyName, name: r.name };
+  async transfer(id: string, to: { developerId?: string; agentId?: string }) {
+    const taker: Taker = to.agentId ? { kind: 'AGENT', id: to.agentId } : { kind: 'DEVELOPER', id: to.developerId ?? '' };
+    if (!taker.id) throw new BadRequestException('Choose the account taking it over');
+    const r = await this.handOver(await this.row({ id }), taker);
+    void this.events.listingHandedOver(r.owner.userId, r.name, r.path, this.billingNote(r.billing));
+    return { ...(await this.get(r.id)), handedOverTo: r.owner.name, name: r.name };
   }
 
   private billingNote(b: Awaited<ReturnType<ListingPlanService['onHandedOver']>>) {
@@ -348,11 +371,19 @@ export class ManagedListingsService {
     }
     const target = m.property ?? m.rentListing!;
     const cfg = m.property ? await this.plans.config() : null;
-    const fee = cfg?.developer.enabled
-      ? { amount: cfg.developer.plan === 'ONE_TIME' ? cfg.developer.oneTime : cfg.developer.monthly, plan: cfg.developer.plan, currency: cfg.currency, graceDays: cfg.graceDays }
-      : null;
+    // The fee they would pay: a developer's, or an agency's or agent's.
+    const agentFee = cfg && agentSide(m.ownerKind) ? (() => {
+      const k = m.ownerKind === 'AGENCY' ? 'company' : 'individual';
+      return cfg.agent.enabled ? { amount: cfg.agent.plan === 'ONE_TIME' ? cfg.agent.oneTime[k] : cfg.agent.monthly[k], plan: cfg.agent.plan } : null;
+    })() : undefined;
+    const devFee = cfg?.developer.enabled ? { amount: cfg.developer.plan === 'ONE_TIME' ? cfg.developer.oneTime : cfg.developer.monthly, plan: cfg.developer.plan } : null;
+    const picked = agentFee === undefined ? devFee : agentFee;
+    const fee = cfg && picked ? { ...picked, currency: cfg.currency, graceDays: cfg.graceDays } : null;
     const base = {
       type: m.property ? ('SALE' as const) : ('RENT' as const),
+      ownerKind: m.ownerKind,
+      /** Which account type takes it: an agent account for agencies and agents. */
+      account: agentSide(m.ownerKind) ? ('AGENT' as const) : ('DEVELOPER' as const),
       claimed,
       name: target.name,
       heroImageUrl: target.heroImageUrl,
@@ -385,26 +416,41 @@ export class ManagedListingsService {
     const now = new Date();
     // Like a partner invite, the link is the verification: the team chose
     // this person and sent it to them.
+    const asAgent = agentSide(m.ownerKind);
+    const name = dto.name?.trim() || m.ownerName;
     const user = await this.prisma.user.create({
       data: {
         email, password, firstName: dto.firstName.trim(), lastName: dto.lastName.trim(),
-        phone: dto.phone || undefined, role: UserRole.DEVELOPER, emailVerified: true,
-        developerProfile: {
-          create: {
-            companyName: dto.name?.trim() || m.ownerName,
-            logoUrl: m.logoUrl, description: m.about, website: m.website,
-            phone: dto.phone || m.phone, whatsapp: m.whatsapp?.replace(/\D/g, '') || null, email,
-            kybStatus: KybStatus.APPROVED, kybReviewedAt: now, kybReviewedBy: m.createdById,
-            onboardingSubmittedAt: now, onboarding: { via: 'managed-listing', managedListingId: m.id },
+        phone: dto.phone || undefined, role: asAgent ? UserRole.AGENT : UserRole.DEVELOPER, emailVerified: true,
+        ...(asAgent ? {
+          agentProfile: {
+            create: {
+              kind: m.ownerKind === 'AGENCY' ? 'COMPANY' : 'INDIVIDUAL',
+              displayName: name, specialties: SPECIALTIES,
+              logoUrl: m.ownerKind === 'AGENCY' ? m.logoUrl : null, photoUrl: m.ownerKind === 'AGENT' ? m.logoUrl : null,
+              bio: m.about, website: m.website, phone: dto.phone || m.phone, whatsapp: m.whatsapp?.replace(/\D/g, '') || null, email,
+              // The link is the verification, as with a partner invite.
+              kybStatus: KybStatus.APPROVED, kybReviewedAt: now, kybReviewedBy: m.createdById, isListed: true,
+            },
           },
-        },
+        } : {
+          developerProfile: {
+            create: {
+              companyName: name,
+              logoUrl: m.logoUrl, description: m.about, website: m.website,
+              phone: dto.phone || m.phone, whatsapp: m.whatsapp?.replace(/\D/g, '') || null, email,
+              kybStatus: KybStatus.APPROVED, kybReviewedAt: now, kybReviewedBy: m.createdById,
+              onboardingSubmittedAt: now, onboarding: { via: 'managed-listing', managedListingId: m.id },
+            },
+          },
+        }),
       },
-      include: { developerProfile: { select: { id: true } } },
+      include: { developerProfile: { select: { id: true } }, agentProfile: { select: { id: true } } },
     });
-    const { developerProfile, ...account } = user;
+    const { developerProfile, agentProfile, ...account } = user;
     let next = '/dashboard';
     try {
-      next = (await this.claimFor(m, developerProfile!.id)).next;
+      next = (await this.claimFor(m, asAgent ? { kind: 'AGENT', id: agentProfile!.id } : { kind: 'DEVELOPER', id: developerProfile!.id })).next;
     } catch (e) {
       // Someone else took it in the same moment: don't leave a stray account.
       await this.prisma.user.delete({ where: { id: user.id } }).catch(() => undefined);
@@ -418,17 +464,25 @@ export class ManagedListingsService {
   async claim(code: string, user: { id: string; role: UserRole; staff?: unknown }) {
     // Taking a listing on can start a fee, so it is the account owner's call.
     if (user.staff) throw new ForbiddenException('Ask the account owner to take over this listing');
+    const m = await this.byCode(code);
+    if (agentSide(m.ownerKind)) {
+      const agent = await this.prisma.agentProfile.findUnique({ where: { userId: user.id }, select: { id: true } });
+      if (user.role !== UserRole.AGENT || !agent) {
+        throw new ForbiddenException('Sign in with your agent or agency account, or create one from this page');
+      }
+      return this.claimFor(m, { kind: 'AGENT', id: agent.id });
+    }
     const dev = await this.prisma.developerProfile.findUnique({ where: { userId: user.id }, select: { id: true } });
     if (user.role !== UserRole.DEVELOPER || !dev) {
       throw new ForbiddenException('Sign in with a developer account, or create one from this page');
     }
-    return this.claimFor(await this.byCode(code), dev.id);
+    return this.claimFor(m, { kind: 'DEVELOPER', id: dev.id });
   }
 
-  private async claimFor(m: ManagedRow, developerId: string) {
-    const r = await this.handOver(m, developerId);
-    void this.events.listingHandedOver(r.developer.userId, r.name, r.path, this.billingNote(r.billing));
-    void this.events.managedListingClaimed(r.name, r.developer.companyName, r.id);
+  private async claimFor(m: ManagedRow, to: Taker) {
+    const r = await this.handOver(m, to);
+    void this.events.listingHandedOver(r.owner.userId, r.name, r.path, this.billingNote(r.billing));
+    void this.events.managedListingClaimed(r.name, r.owner.name, r.id);
     return { next: r.path, name: r.name };
   }
 

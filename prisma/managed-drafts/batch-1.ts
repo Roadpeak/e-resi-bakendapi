@@ -32,9 +32,33 @@ export interface DraftListing {
   features: string[]; unitFeatures: string[]; areaDescription: string;
   units: DraftUnit[];
   contact: {
+    /** Agencies and agents take the listing into an agent account. Developer when left out. */
+    ownerKind?: 'DEVELOPER' | 'AGENCY' | 'AGENT' | 'LANDLORD';
     ownerName: string; email: string; phone: string; whatsapp?: string; website?: string;
     about: string; showContact: boolean; emailsEnabled: boolean;
   };
+  notes: string[];
+  sources: string[];
+}
+
+/** A home or building to let, listed on its own (no development page). */
+export interface DraftRentUnit {
+  label: string; unitType: string; bedrooms: number; bathrooms: number; sqm?: number;
+  pricePerMonth: number; furnishing?: 'FURNISHED' | 'SEMI_FURNISHED' | 'UNFURNISHED'; features?: string[];
+}
+export interface DraftRental {
+  kind: 'RENT';
+  name: string; tagline: string; description: string;
+  category: PropertyCategory;
+  neighborhood: string; city?: string; county?: string; researchedOn?: string;
+  latitude: number; longitude: number; exactPin?: boolean;
+  /** Show only the area until a tenant gets in touch (a single house, say). */
+  hideExactLocation?: boolean;
+  furnishing: 'FURNISHED' | 'SEMI_FURNISHED' | 'UNFURNISHED';
+  minLeaseTerm?: number;
+  features: string[];
+  units: DraftRentUnit[];
+  contact: DraftListing['contact'];
   notes: string[];
   sources: string[];
 }

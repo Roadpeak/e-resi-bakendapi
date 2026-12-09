@@ -9,6 +9,10 @@ const filled = (key: string) => ValidateIf((o: Record<string, unknown>) => o[key
 
 /** Who an e-resi-run listing belongs to: a developer, or a landlord with one home. */
 export class ManagedContactDto {
+  @ApiPropertyOptional({ enum: ['DEVELOPER', 'AGENCY', 'AGENT', 'LANDLORD'], description: 'Agencies and agents take it into an agent account' })
+  @IsOptional() @IsIn(['DEVELOPER', 'AGENCY', 'AGENT', 'LANDLORD'])
+  ownerKind?: 'DEVELOPER' | 'AGENCY' | 'AGENT' | 'LANDLORD';
+
   @ApiProperty({ example: 'Pristine Developments Ltd' })
   @IsString() @MinLength(2) @MaxLength(120)
   ownerName: string;
@@ -74,9 +78,13 @@ export class SendOwnerEmailDto {
 }
 
 export class TransferDto {
-  @ApiProperty({ description: 'DeveloperProfile id of the account taking the listing over' })
-  @IsString() @MaxLength(60)
-  developerId: string;
+  @ApiPropertyOptional({ description: 'DeveloperProfile id of the account taking the listing over' })
+  @IsOptional() @IsString() @MaxLength(60)
+  developerId?: string;
+
+  @ApiPropertyOptional({ description: 'AgentProfile id, when an agency or agent takes it over' })
+  @IsOptional() @IsString() @MaxLength(60)
+  agentId?: string;
 }
 
 /** New account created from a claim link. */

@@ -18,6 +18,7 @@ const text = (v?: string | null) => v?.trim() || null;
 /** Form fields → columns, for the ones that were sent. */
 export function contactData(dto: UpdateManagedContactDto) {
   return {
+    ...(dto.ownerKind !== undefined && { ownerKind: dto.ownerKind }),
     ...(dto.ownerName !== undefined && { ownerName: dto.ownerName.trim() }),
     ...(dto.contactName !== undefined && { contactName: text(dto.contactName) }),
     ...(dto.email !== undefined && { email: text(dto.email)?.toLowerCase() ?? null }),
@@ -48,12 +49,12 @@ export function managedCreate(dto: ManagedContactDto | undefined, adminId: strin
 
 /** What public payloads may read. Email, notes and the claim code stay out. */
 export const PUBLIC_MANAGED_SELECT = {
-  status: true, ownerName: true, phone: true, whatsapp: true, showContact: true,
+  status: true, ownerKind: true, ownerName: true, phone: true, whatsapp: true, showContact: true,
   logoUrl: true, about: true, website: true,
 } as const;
 
 type PublicManaged = {
-  ownerName: string; phone: string | null; whatsapp: string | null; showContact: boolean;
+  ownerKind?: string; ownerName: string; phone: string | null; whatsapp: string | null; showContact: boolean;
   logoUrl: string | null; about: string | null; website: string | null;
 };
 
@@ -65,6 +66,8 @@ export function managedAsDeveloper(m: PublicManaged) {
   return {
     id: null, userId: null,
     companyName: m.ownerName,
+    /** DEVELOPER, AGENCY, AGENT or LANDLORD: pages say "Agency" rather than "Developer" for an agency. */
+    ownerKind: m.ownerKind ?? 'DEVELOPER',
     logoUrl: m.logoUrl,
     description: m.about,
     website: m.website,

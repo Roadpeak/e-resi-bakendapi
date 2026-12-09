@@ -29,8 +29,9 @@ const WAFI = {
   showContact: true, emailsEnabled: true,
 };
 const VAAL = {
+  ownerKind: 'AGENCY' as const,
   ownerName: 'VAAL Real Estate', email: 'info@vaal.co.ke', phone: '+254725111444', whatsapp: '+254725111444', website: 'https://vaal.co.ke',
-  about: 'VAAL Real Estate develops, sells and manages homes in Kenya, Uganda, Ghana and Turkey. Its Nairobi projects include Elite Residence, PAVO Riverside, CANTO Westlands, Symphony Residence and the OSTREA Karen Villas. Its office is at Keystone Park, 95 Riverside Drive.',
+  about: 'VAAL Real Estate is a property agency that sells, lets and manages homes in Kenya, Uganda, Ghana and Turkey. In Nairobi it markets Elite Residence, PAVO Riverside, CANTO Westlands, Symphony Residence and the OSTREA Karen Villas. Its office is at Keystone Park, 95 Riverside Drive.',
   showContact: true, emailsEnabled: true,
 };
 const OAK = {

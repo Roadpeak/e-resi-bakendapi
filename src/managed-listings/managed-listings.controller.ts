@@ -80,7 +80,7 @@ export class ManagedListingsAdminController {
   @HttpCode(200)
   @ApiOperation({ summary: 'Admin: hand it to a developer account; its fees become theirs' })
   async transfer(@Param('id') id: string, @Body() dto: TransferDto, @CurrentUser() actor: { id: string }) {
-    const r = await this.service.transfer(id, dto.developerId);
+    const r = await this.service.transfer(id, dto);
     await this.log(actor.id, 'managed-listing.transfer', id, `${r.name} handed over to ${r.handedOverTo}`);
     return r;
   }

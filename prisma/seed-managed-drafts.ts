@@ -21,21 +21,22 @@ import { PrismaClient, type AmenityType } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { claimCode } from '../src/managed-listings/managed-contact.js';
 import { subdomainProblem } from '../src/properties/custom-domain.js';
-import { slugify, uniqueSlug } from '../src/rent-listings/slug.util.js';
+import { slugify, uniqueSlug, uniqueSlug as uniqueRentSlug } from '../src/rent-listings/slug.util.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
-import { BATCH as BATCH_1, type DraftListing } from './managed-drafts/batch-1.js';
+import { BATCH as BATCH_1, type DraftListing, type DraftRental } from './managed-drafts/batch-1.js';
 import { BATCH as BATCH_2 } from './managed-drafts/batch-2.js';
 import { BATCH as BATCH_3 } from './managed-drafts/batch-3.js';
 import { BATCH as BATCH_4 } from './managed-drafts/batch-4.js';
 import { BATCH as BATCH_5 } from './managed-drafts/batch-5.js';
 import { BATCH as BATCH_6 } from './managed-drafts/batch-6.js';
+import { BATCH as BATCH_7 } from './managed-drafts/batch-7.js';
 
 /**
  * One batch per run, the newest unless --batch=N says otherwise. Drafts are
  * matched by name, so going back over an old batch would recreate any that the
  * team has since renamed or deleted.
  */
-const BATCHES = [BATCH_1, BATCH_2, BATCH_3, BATCH_4, BATCH_5, BATCH_6];
+const BATCHES: (DraftListing | DraftRental)[][] = [BATCH_1, BATCH_2, BATCH_3, BATCH_4, BATCH_5, BATCH_6, BATCH_7];
 
 /** Positions from OpenStreetMap. Distances are straight-line, as in the wizard. */
 const LANDMARKS: [string, AmenityType, number, number][] = [
@@ -78,11 +79,12 @@ function nearby(d: DraftListing) {
     .map(({ d: dist, ...l }) => ({ ...l, distance: `${dist.toFixed(1)} km` }));
 }
 
-function privateNotes(d: DraftListing) {
+function privateNotes(d: DraftListing | DraftRental) {
   const text = [
     `Researched by e-resi on ${d.researchedOn ?? '2 Dec 2026'}. Check before publishing:`,
     ...d.notes.map((n) => `- ${n}`),
     ...(d.exactPin ? [] : ['- MAP PIN is on the street, not the exact plot. Move it if you know the spot.']),
+    ...('kind' in d ? ['- RENTAL: created hidden (archived). Publish puts it live and emails the owner. Check what is free first.'] : []),
   ].join('\n');
   // The admin form refuses longer notes, which would block saving the contact.
   if (text.length > 2000) throw new Error(`Notes for ${d.name} are ${text.length} characters; the limit is 2000`);
@@ -132,6 +134,7 @@ async function main() {
 
     let made = 0;
     for (const d of batch) {
+      if ('kind' in d) { made += await rental(prisma, d, apply, admin.id); continue; }
       if (d.tagline.length > 200) throw new Error(`Tagline for ${d.name} is over 200 characters`);
       const notes = privateNotes(d);
       const existing = await prisma.property.findFirst({
@@ -168,6 +171,42 @@ async function main() {
   } finally {
     await prisma.$disconnect();
   }
+}
+
+/**
+ * A rental with its units, hidden until published. No development page: it
+ * stands alone, like an agent's listing, with the owner as the contact.
+ */
+async function rental(prisma: PrismaClient, d: DraftRental, apply: boolean, adminId: string) {
+  if (d.tagline.length > 200) throw new Error(`Tagline for ${d.name} is over 200 characters`);
+  const notes = privateNotes(d);
+  const existing = await prisma.rentListing.findFirst({ where: { name: { equals: d.name, mode: 'insensitive' } }, select: { slug: true, status: true } });
+  if (existing) { console.log(`skip    ${d.name}: already there as /rent/${existing.slug} (${existing.status})`); return 0; }
+  const rents = d.units.map((u) => u.pricePerMonth);
+  if (!apply) { console.log(`would create  rental ${d.name} (${d.neighborhood}, ${d.units.length} unit types, ${d.contact.ownerKind ?? 'DEVELOPER'})`); return 0; }
+  const slug = await uniqueRentSlug(prisma as unknown as PrismaService, slugify(d.name));
+  await prisma.rentListing.create({
+    data: {
+      slug, name: d.name, tagline: d.tagline, description: d.description, category: d.category,
+      status: 'ARCHIVED', furnishing: d.furnishing, minLeaseTerm: d.minLeaseTerm ?? 12,
+      hideExactLocation: !!d.hideExactLocation, features: d.features,
+      neighborhood: d.neighborhood, city: d.city ?? 'Nairobi', county: d.county ?? 'Nairobi County',
+      latitude: d.latitude, longitude: d.longitude,
+      priceFrom: Math.min(...rents), priceTo: Math.max(...rents) > Math.min(...rents) ? Math.max(...rents) : undefined,
+      tags: d.units.map((u) => u.unitType),
+      managerKind: d.contact.ownerKind === 'AGENCY' || d.contact.ownerKind === 'AGENT' ? 'AGENT' : d.contact.ownerKind === 'LANDLORD' ? 'OWNER' : 'DEVELOPER',
+      managed: { create: { ...d.contact, notes, code: claimCode(), createdById: adminId } },
+      rentUnits: {
+        create: d.units.map((u) => ({
+          label: u.label, unitType: u.unitType, bedrooms: u.bedrooms, bathrooms: u.bathrooms, sqm: u.sqm,
+          pricePerMonth: u.pricePerMonth, furnishing: u.furnishing ?? d.furnishing, features: u.features ?? [],
+          available: 1, total: 1,
+        })),
+      },
+    },
+  });
+  console.log(`created rental ${d.name}: hidden /rent/${slug}`);
+  return 1;
 }
 
 main().catch((err) => {

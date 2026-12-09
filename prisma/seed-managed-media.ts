@@ -27,6 +27,8 @@ interface Bundle {
   mode?: 'add';
   files: { name: string; mime: string; data: string }[];
   listings: {
+    /** A rental (RentListing), filled with a cover and photos only. */
+    rent?: boolean;
     name: string; hero: number; gallery: Shot[]; logo?: number; developerLogo?: number;
     types: { name: string; photos: Shot[]; plan?: number }[];
     plans: { file: number; name: string; bedrooms?: number; bathrooms?: number; sqm?: number }[];
@@ -160,6 +162,33 @@ async function upload(storage: StorageService, f: Bundle['files'][number], folde
   }
 }
 
+/** A hidden managed rental with no pictures yet: its cover, photos and the owner's logo. */
+async function fillRental(prisma: PrismaClient, storage: StorageService, bundle: Bundle, l: Bundle['listings'][number], apply: boolean) {
+  const r = await prisma.rentListing.findFirst({
+    where: { name: { equals: l.name, mode: 'insensitive' } },
+    include: { managed: true, _count: { select: { media: true } } },
+  });
+  if (!r) { console.log(`skip  ${l.name}: rental not found`); return false; }
+  if (!r.managed || r.managed.status !== 'MANAGED' || r.status !== 'ARCHIVED') { console.log(`skip  ${l.name}: not a hidden managed rental (${r.status})`); return false; }
+  if (r.heroImageUrl || r._count.media) { console.log(`skip  ${l.name}: it already has photos`); return false; }
+  const summary = `${l.gallery.length + 1} photos${l.developerLogo === undefined ? '' : ', logo'}`;
+  if (!apply) { console.log(`would add to rental ${l.name}: ${summary}`); return false; }
+  const hero = (await upload(storage, bundle.files[l.hero], 'properties')).url;
+  const media = [];
+  for (const [order, g] of l.gallery.entries()) {
+    const { url, sizeBytes, mimeType } = await upload(storage, bundle.files[g.file], 'properties');
+    media.push({ rentListingId: r.id, type: 'PHOTO' as const, url, title: g.title, order, sizeBytes, mimeType });
+  }
+  const logo = l.developerLogo === undefined || r.managed.logoUrl ? undefined : (await upload(storage, bundle.files[l.developerLogo], 'logos')).url;
+  await prisma.$transaction([
+    prisma.rentListing.update({ where: { id: r.id }, data: { heroImageUrl: hero } }),
+    prisma.mediaAsset.createMany({ data: media }),
+    ...(logo ? [prisma.managedListing.update({ where: { id: r.managed.id }, data: { logoUrl: logo } })] : []),
+  ]);
+  console.log(`added to rental ${l.name}: ${summary}`);
+  return true;
+}
+
 async function main() {
   const apply = process.argv.includes('--apply');
   const url = process.env.DATABASE_URL;
@@ -171,6 +200,7 @@ async function main() {
     let done = 0;
     for (const l of bundle.listings) {
       if (bundle.mode === 'add') { if (await addTo(prisma, storage, bundle, l, apply)) done += 1; continue; }
+      if (l.rent) { if (await fillRental(prisma, storage, bundle, l, apply)) done += 1; continue; }
       const p = await prisma.property.findFirst({
         where: { name: { equals: l.name, mode: 'insensitive' } },
         include: { managed: true, unitTypes: { include: { _count: { select: { media: true } } } }, _count: { select: { media: true, floorPlans: true } } },
