@@ -27,13 +27,14 @@ import { BATCH as BATCH_1, type DraftListing } from './managed-drafts/batch-1.js
 import { BATCH as BATCH_2 } from './managed-drafts/batch-2.js';
 import { BATCH as BATCH_3 } from './managed-drafts/batch-3.js';
 import { BATCH as BATCH_4 } from './managed-drafts/batch-4.js';
+import { BATCH as BATCH_5 } from './managed-drafts/batch-5.js';
 
 /**
  * One batch per run, the newest unless --batch=N says otherwise. Drafts are
  * matched by name, so going back over an old batch would recreate any that the
  * team has since renamed or deleted.
  */
-const BATCHES = [BATCH_1, BATCH_2, BATCH_3, BATCH_4];
+const BATCHES = [BATCH_1, BATCH_2, BATCH_3, BATCH_4, BATCH_5];
 
 /** Positions from OpenStreetMap. Distances are straight-line, as in the wizard. */
 const LANDMARKS: [string, AmenityType, number, number][] = [
@@ -78,7 +79,7 @@ function nearby(d: DraftListing) {
 
 function privateNotes(d: DraftListing) {
   const text = [
-    'Researched by e-resi on 2 Dec 2026. Check before publishing:',
+    `Researched by e-resi on ${d.researchedOn ?? '2 Dec 2026'}. Check before publishing:`,
     ...d.notes.map((n) => `- ${n}`),
     ...(d.exactPin ? [] : ['- MAP PIN is on the street, not the exact plot. Move it if you know the spot.']),
   ].join('\n');
@@ -93,7 +94,7 @@ function submissionData(d: DraftListing, places: ReturnType<typeof nearby>) {
   return {
     development: {
       name: d.name, heroImageUrl: '', type: 'Apartments', category: 'Residential', status: d.stage,
-      expectedCompletion: d.completion ?? '', country: 'Kenya', county: 'Nairobi County', city: 'Nairobi', area: d.neighborhood,
+      expectedCompletion: d.completion ?? '', country: 'Kenya', county: d.county ?? 'Nairobi County', city: d.city ?? 'Nairobi', area: d.neighborhood,
       mapsPin: '', gpsCoordinates: `${d.latitude}, ${d.longitude}`,
       nearbyPlaces: places.map(({ name, type, distance }) => ({ name, type, distance })),
       numberOfUnits: d.numberOfUnits ?? '', unitTypes: d.units.map((u) => u.name),
@@ -147,7 +148,7 @@ async function main() {
         data: {
           slug, subdomain, status: 'DRAFT', name: d.name, tagline: d.tagline, description: d.description, category: d.category,
           developerName: d.contact.ownerName,
-          addressLine: d.addressLine, neighborhood: d.neighborhood, city: 'Nairobi', county: 'Nairobi County',
+          addressLine: d.addressLine, neighborhood: d.neighborhood, city: d.city ?? 'Nairobi', county: d.county ?? 'Nairobi County',
           latitude: d.latitude, longitude: d.longitude,
           priceFrom: d.priceFrom, priceTo: d.priceTo, currency: d.currency ?? 'KES',
           tags: d.units.map((u) => u.name), features: d.features, unitFeatures: d.unitFeatures, areaDescription: d.areaDescription,

@@ -19,6 +19,10 @@ export interface DraftListing {
   /** What every price is in. Shillings unless the developer sells in something else. */
   currency?: 'USD';
   addressLine: string; neighborhood: string;
+  /** Outside Nairobi (Ruiru, say): the town and county. Nairobi when left out. */
+  city?: string; county?: string;
+  /** Day the facts were read, for the private notes. 2 Dec 2026 when left out. */
+  researchedOn?: string;
   /** Pin. `exactPin` only when the developer or a filing published it. */
   latitude: number; longitude: number; exactPin?: boolean;
   priceFrom?: number; priceTo?: number;
