@@ -5,6 +5,7 @@ import { MailService } from '../mail/mail.service.js';
 import { CommsService } from './comms.service.js';
 import { fill, linksIn, renderCampaign, type EmailParts } from './render.js';
 import { OWNER_RULE, OWNER_RULES, RULE, RULES, type Copy, type Ctx, type Facts, type Rule, type Who } from './automation-rules.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
 import { ManagedMailService, type ClaimCopy, type ClaimKind } from '../managed-listings/managed-mail.service.js';
 
 /**
@@ -70,7 +71,7 @@ export class AutomationsService {
 
   constructor(
     private readonly prisma: PrismaService, private readonly mail: MailService, private readonly comms: CommsService,
-    private readonly owners: ManagedMailService,
+    private readonly owners: ManagedMailService, private readonly notifications: NotificationsService,
   ) {}
 
   private ctx(): Ctx { return { prisma: this.prisma, app: this.comms.appUrl, now: new Date() }; }
@@ -469,7 +470,7 @@ export class AutomationsService {
     return false;
   }
 
-  private async deliver(row: { id: string; subject: string; preheader: string | null; heading: string; body: string; ctaLabel: string | null }, person: Who, facts: Facts) {
+  private async deliver(row: { id: string; key: string; subject: string; preheader: string | null; heading: string; body: string; ctaLabel: string | null }, person: Who, facts: Facts) {
     const userId = person.id;
 
     const name = `${person.firstName} ${person.lastName}`.trim();
@@ -492,6 +493,7 @@ export class AutomationsService {
         headers: { 'List-Unsubscribe': `<${this.comms.apiUrl}/comms/u/${send.id}?s=${sig}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' },
       });
       await this.prisma.automationSend.update({ where: { id: send.id }, data: { status: 'SENT', sentAt: new Date() } });
+      if (RULE.get(row.key)?.inApp !== false) await this.postInApp(userId, row, p, facts).catch((e) => this.logger.warn(`in-app ${row.key}: ${(e as Error).message}`));
       await this.prisma.emailAutomation.update({ where: { id: row.id }, data: { sent: { increment: 1 } } });
       return true;
     } catch (err) {
@@ -499,5 +501,19 @@ export class AutomationsService {
       // A failure still waits the gap, so a broken mail service isn't hammered.
       return true;
     }
+  }
+
+  /**
+   * The same reminder on the person's notifications page: the email's heading
+   * and its first real paragraph, opening where the email's button goes.
+   */
+  private async postInApp(userId: string, row: { heading: string; body: string }, p: Parameters<typeof fill>[1], facts: Facts) {
+    const plain = (t: string) => t.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`#>]/g, '').replace(/\s+/g, ' ').trim();
+    const paras = fill(row.body, p).split(/\n\s*\n/).map(plain).filter(Boolean);
+    const text = paras.find((t) => !/^(hi|hello|dear)\b/i.test(t) || t.length > 40) ?? paras[0] ?? '';
+    const app = this.comms.appUrl.replace(/\/$/, '');
+    let link: string | undefined = facts.cta.startsWith(app) ? facts.cta.slice(app.length) || '/' : facts.cta;
+    if (!link.startsWith('/')) link = undefined;
+    await this.notifications.createNotification(userId, 'GENERAL', plain(fill(row.heading, p)).slice(0, 140), text.slice(0, 240), undefined, undefined, link);
   }
 }

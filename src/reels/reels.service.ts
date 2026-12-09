@@ -425,6 +425,7 @@ export class ReelsService implements OnModuleInit {
         this.prisma.reelLike.create({ data: { reelId: id, userId } }),
         this.prisma.reel.update({ where: { id }, data: { likeCount: { increment: 1 } } }),
       ]);
+      void this.tellOwnerOfLike(id, userId).catch(() => undefined);
     } else if (!on && existing) {
       await this.prisma.$transaction([
         this.prisma.reelLike.delete({ where: { reelId_userId: { reelId: id, userId } } }),
@@ -494,10 +495,59 @@ export class ReelsService implements OnModuleInit {
     if (parent && parent.userId !== userId) {
       void this.notifications.createNotification(parent.userId, 'GENERAL', 'Reply to your comment', body.slice(0, 140), id, 'Reel', `/reels?start=${id}`).catch(() => undefined);
     } else if (!parent && r.ownerUserId !== userId) {
-      const isAgent = !!(await this.prisma.agentProfile.findUnique({ where: { userId: r.ownerUserId }, select: { id: true } }));
-      void this.notifications.createNotification(r.ownerUserId, 'GENERAL', `New comment on ${label}`, body.slice(0, 140), id, 'Reel', isAgent ? '/agent/reels' : '/dashboard/reels').catch(() => undefined);
+      const link = await this.ownerReelsPage(r.ownerUserId);
+      const lead = await this.investorLead(userId);
+      // An investor commenting may be a buyer: say who, and how to reach them.
+      // Anyone else stays unnamed.
+      void (lead
+        ? this.notifications.createNotification(r.ownerUserId, 'GENERAL', `${lead.name}, an investor, commented on ${label}`, `“${body.slice(0, 110)}” · ${lead.contact}`, id, 'Reel', link)
+        : this.notifications.createNotification(r.ownerUserId, 'GENERAL', `New comment on ${label}`, body.slice(0, 140), id, 'Reel', link)
+      ).catch(() => undefined);
     }
     return { id: c.id };
+  }
+
+  // ─── Telling the owner about likes and comments ────────────────────────────
+
+  private async ownerReelsPage(ownerUserId: string) {
+    const isAgent = !!(await this.prisma.agentProfile.findUnique({ where: { userId: ownerUserId }, select: { id: true } }));
+    return isAgent ? '/agent/reels' : '/dashboard/reels';
+  }
+
+  /** An investor's name and a way to reach them; null for every other role. */
+  private async investorLead(userId: string) {
+    const u = await this.prisma.user.findUnique({ where: { id: userId }, select: { role: true, firstName: true, lastName: true, phone: true, email: true } });
+    if (!u || u.role !== 'INVESTOR') return null;
+    return { name: `${u.firstName} ${u.lastName}`.trim() || 'An investor', contact: u.phone || u.email };
+  }
+
+  /**
+   * A new like. An investor may be a lead, so the owner hears who it was and
+   * how to reach them (once per investor and reel). Anyone else is counted
+   * into a single unnamed "liked your reel" notice for that reel.
+   */
+  private async tellOwnerOfLike(reelId: string, userId: string) {
+    const r = await this.prisma.reel.findUnique({ where: { id: reelId }, select: { ownerUserId: true, caption: true } });
+    if (!r || r.ownerUserId === userId) return;
+    const label = r.caption ? `“${r.caption.slice(0, 40)}${r.caption.length > 40 ? '…' : ''}”` : 'your reel';
+    const link = await this.ownerReelsPage(r.ownerUserId);
+    const lead = await this.investorLead(userId);
+    const mine = { userId: r.ownerUserId, resourceType: 'Reel', resourceId: reelId };
+    if (lead) {
+      const title = `${lead.name}, an investor, liked ${label}`;
+      if (await this.prisma.notification.findFirst({ where: { ...mine, title }, select: { id: true } })) return;
+      await this.notifications.createNotification(r.ownerUserId, 'GENERAL', title,
+        `They may be interested. Reach them on ${lead.contact}.`, reelId, 'Reel', link);
+      return;
+    }
+    const title = `New like on ${label}`;
+    const open = await this.prisma.notification.findFirst({ where: { ...mine, title, read: false }, orderBy: { createdAt: 'desc' } });
+    if (open) {
+      const n = (Number(open.body.match(/^(\d+) people/)?.[1]) || 1) + 1;
+      await this.prisma.notification.update({ where: { id: open.id }, data: { body: `${n} people liked your reel.`, createdAt: new Date() } });
+      return;
+    }
+    await this.notifications.createNotification(r.ownerUserId, 'GENERAL', title, 'Someone liked your reel.', reelId, 'Reel', link);
   }
 
   async deleteComment(commentId: string, userId: string, isAdmin: boolean) {

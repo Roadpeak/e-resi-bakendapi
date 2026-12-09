@@ -37,6 +37,8 @@ export interface Rule {
   priority: number;
   /** Can follow another automatic email after one day instead of the usual rest. */
   urgent?: boolean;
+  /** false: email only, never on the notifications page (it's for people who are away). */
+  inApp?: boolean;
   /** {{names}} this email can use, for the editor. */
   variables: { name: string; about: string }[];
   defaults: Copy;
@@ -705,7 +707,7 @@ export const RULES: Rule[] = [
     },
   },
   {
-    key: 'seeker-come-back', name: 'We haven’t seen you', group: 'SEEKER', priority: 12, roles: SEEKERS,
+    key: 'seeker-come-back', name: 'We haven’t seen you', group: 'SEEKER', priority: 12, roles: SEEKERS, inApp: false,
     when: `They haven’t been on e-resi for ${AWAY_DAYS}+ days (sent when there’s nothing newer to tell them).`,
     variables: [V('daysAway', 'how long they’ve been away'), V('tip', 'a tip for their role'), V('kind', '“homes for sale”, “homes to rent”…'), V('liveCount', 'how many homes are on e-resi now, in a sentence')],
     defaults: {
