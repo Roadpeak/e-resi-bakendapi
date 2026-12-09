@@ -34,6 +34,7 @@ const ROUTES: [string, (AdminPage | '*')[]][] = [
   ['admin/company-teams', ['developers', 'agents']],
   ['admin/comms', ['comms']],
   ['admin/advisor', ['advisor']],
+  ['admin/app-releases', ['system']],
   ['admin/support/unread', ['*']], ['admin/support', ['support']],
   ['admin/traffic', ['traffic', 'analytics', 'users']],
   ['admin/audit', ['audit']],

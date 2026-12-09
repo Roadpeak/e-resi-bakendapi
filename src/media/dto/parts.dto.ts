@@ -5,7 +5,7 @@ import { MAX_UPLOAD_BYTES, PART_BYTES } from '../storage.service.js';
 export class StartPartsDto {
   @IsString() @IsNotEmpty() @MaxLength(300) fileName: string;
   @IsInt() @Min(1) @Max(MAX_UPLOAD_BYTES, { message: 'Files can be up to 3 GB' }) size: number;
-  @IsOptional() @IsIn(['properties', 'rentals', 'documents', 'tours']) folder?: string;
+  @IsOptional() @IsIn(['properties', 'rentals', 'documents', 'tours', 'apps']) folder?: string;
 }
 
 export class PartDto {

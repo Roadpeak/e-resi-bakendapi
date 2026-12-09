@@ -3508,3 +3508,22 @@ model AdvisorAnswer {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
+
+/// A build of the phone app people can download straight from e-resi.com
+/// (Android only: iPhones install from the App Store). The newest build is
+/// the one the Get the app page offers and the app compares itself with.
+model AppRelease {
+  id          String   @id @default(cuid())
+  platform    String   @default("ANDROID")
+  /// What people see, e.g. 1.0.2.
+  version     String
+  /// Android versionCode: must go up with every release.
+  build       Int
+  url         String
+  sizeBytes   Int
+  notes       String?
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  @@unique([platform, build])
+}

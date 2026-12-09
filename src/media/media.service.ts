@@ -46,7 +46,9 @@ export class MediaService {
     return t;
   }
 
-  async startParts(userId: string, dto: StartPartsDto) {
+  async startParts(userId: string, dto: StartPartsDto, role?: string) {
+    // App builds are published to everyone who downloads the app: admins only.
+    if (dto.folder === 'apps' && role !== 'ADMIN') throw new ForbiddenException('Only e-resi admins can upload app builds.');
     const up = await this.storage.startParts((dto.folder ?? 'tours') as UploadFolder, dto.fileName);
     return { ticket: this.ticket({ ...up, user: userId, size: dto.size }), partBytes: PART_BYTES };
   }

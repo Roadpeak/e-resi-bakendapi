@@ -20,7 +20,7 @@ import { pipeline } from 'stream/promises';
  */
 const CHUNKED_UPLOAD_THRESHOLD = 90 * 1024 * 1024;
 
-export type UploadFolder = 'properties' | 'rentals' | 'avatars' | 'logos' | 'documents' | 'tours' | 'reels';
+export type UploadFolder = 'properties' | 'rentals' | 'avatars' | 'logos' | 'documents' | 'tours' | 'reels' | 'apps';
 
 /**
  * Reels stay on Cloudinary even when other video goes to Spaces: they are
@@ -41,6 +41,7 @@ export const MAX_UPLOAD_BYTES = 3 * 1024 * 1024 * 1024;
 const PART_TYPES: Record<string, string> = {
   '.glb': 'model/gltf-binary', '.mp4': 'video/mp4', '.m4v': 'video/x-m4v', '.mov': 'video/quicktime',
   '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.pdf': 'application/pdf',
+  '.apk': 'application/vnd.android.package-archive',
 };
 
 type CloudinaryResourceType = 'image' | 'video' | 'raw';
@@ -390,6 +391,8 @@ export class StorageService {
     const ext = extname(originalName).toLowerCase();
     const type = PART_TYPES[ext];
     if (!type) throw new BadRequestException(`Files ending in "${ext || 'nothing'}" can’t be uploaded here. Use .glb for models and .mp4 or .mov for films.`);
+    // Phone app builds go only to the apps folder, and nothing else goes there.
+    if ((ext === '.apk') !== (folder === 'apps')) throw new BadRequestException('Only Android app builds (.apk) go in the apps folder.');
     if (this.localMode) {
       const uploadId = this.newName();
       await mkdir(join(tmpdir(), 'eresi-parts', uploadId), { recursive: true });
@@ -399,6 +402,8 @@ export class StorageService {
     const res = await this.s3!.send(new CreateMultipartUploadCommand({
       Bucket: this.spacesBucket, Key: key, ContentType: type, ACL: 'public-read',
       CacheControl: 'public, max-age=31536000, immutable',
+      // Phones save it as e-resi.apk rather than a string of letters.
+      ...(ext === '.apk' ? { ContentDisposition: 'attachment; filename="e-resi.apk"' } : {}),
     }));
     if (!res.UploadId) throw new InternalServerErrorException('Storage did not accept the upload. Please try again.');
     return { key, uploadId: res.UploadId };

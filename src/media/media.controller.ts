@@ -51,8 +51,8 @@ export class MediaController {
   @ApiBearerAuth()
   @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
   @ApiOperation({ summary: 'Start uploading a large file in parts' })
-  startParts(@CurrentUser() user: { id: string }, @Body() dto: StartPartsDto) {
-    return this.service.startParts(user.id, dto);
+  startParts(@CurrentUser() user: { id: string; role: string }, @Body() dto: StartPartsDto) {
+    return this.service.startParts(user.id, dto, user.role);
   }
 
   @Post('parts/put')
