@@ -50,7 +50,7 @@ export class AppReleasesController {
   /** Someone used e-resi.com/app/android (the web counts it; link-preview bots are left out there). */
   @Public()
   @UseGuards(SupportThrottlerGuard)
-  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @Post('android/downloads')
   async download() {
     const r = await this.prisma.appRelease.findFirst({ where: { platform: 'ANDROID' }, orderBy: { build: 'desc' }, select: { version: true, build: true } });
