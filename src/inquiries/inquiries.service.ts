@@ -14,6 +14,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
 import { PaginationDto, paginateMeta } from '../common/dto/pagination.dto.js';
 import type { CreateInquiryDto } from './dto/create-inquiry.dto.js';
+import type { RevealContactDto } from '../agents/dto/reveal-contact.dto.js';
 import type { ReplyInquiryDto } from './dto/reply-inquiry.dto.js';
 
 @Injectable()
@@ -25,6 +26,44 @@ export class InquiriesService {
   ) {}
 
   // ─── Submit (public / authenticated) ─────────────────────────────────────
+
+  /**
+   * A visitor leaves their name and number to see the number of whoever
+   * handles a development or rental: its agent, its developer, or the owner
+   * e-resi lists it for. They get a lead exactly as an enquiry would.
+   */
+  async revealContact(dto: RevealContactDto, userId?: string) {
+    if (!dto.propertySlug && !dto.rentListingId) throw new BadRequestException('Say which listing this is about');
+    const phone = dto.phone.trim();
+    await this.create({
+      propertySlug: dto.propertySlug, rentListingId: dto.rentListingId,
+      name: dto.name.trim(), phone, email: dto.email?.trim() || undefined,
+      message: `Asked to see your phone number. Call or WhatsApp them back on ${phone}.`,
+    } as CreateInquiryDto, userId);
+
+    const pick = (...c: ({ phone?: string | null; whatsapp?: string | null } | null | undefined)[]) =>
+      c.find((x) => x && (x.phone || x.whatsapp)) ?? null;
+    const managed = { select: { phone: true, whatsapp: true, showContact: true, status: true } } as const;
+    if (dto.propertySlug) {
+      const p = await this.prisma.property.findUnique({
+        where: { slug: dto.propertySlug },
+        select: { developer: { select: { phone: true, whatsapp: true } }, listedByAgent: { select: { phone: true, whatsapp: true } }, managed },
+      });
+      const m = p?.managed?.status === 'MANAGED' && p.managed.showContact ? p.managed : null;
+      const c = pick(p?.listedByAgent, p?.developer, m);
+      return { phone: c?.phone ?? null, whatsapp: c?.whatsapp ?? c?.phone ?? null };
+    }
+    const r = await this.prisma.rentListing.findUnique({
+      where: { id: dto.rentListingId! },
+      select: {
+        managerKind: true, managingAgent: { select: { phone: true, whatsapp: true } }, listedByAgent: { select: { phone: true, whatsapp: true } },
+        developer: { select: { phone: true, whatsapp: true } }, managed,
+      },
+    });
+    const m = r?.managed?.status === 'MANAGED' && r.managed.showContact ? r.managed : null;
+    const c = pick(r?.managerKind === 'AGENT' ? r.managingAgent : null, r?.listedByAgent, r?.developer, m);
+    return { phone: c?.phone ?? null, whatsapp: c?.whatsapp ?? c?.phone ?? null };
+  }
 
   async create(dto: CreateInquiryDto, userId?: string) {
     if (!dto.propertySlug && !dto.rentListingId) {

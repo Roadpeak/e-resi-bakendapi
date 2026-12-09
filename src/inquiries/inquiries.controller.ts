@@ -2,6 +2,7 @@ import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@ne
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { InquiryStatus, UserRole, type User } from '@prisma/client';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
+import { RevealContactDto } from '../agents/dto/reveal-contact.dto.js';
 import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard.js';
 import { customerId } from '../common/customer.js';
 import { Public } from '../common/decorators/public.decorator.js';
@@ -24,6 +25,14 @@ export class InquiriesController {
   constructor(private readonly service: InquiriesService) {}
 
   // Signed in, it goes on their account; a visitor can send one too.
+  @Public()
+  @UseGuards(OptionalJwtGuard)
+  @Post('reveal-contact')
+  @ApiOperation({ summary: 'Leave your name and number to see who handles a listing; they get the lead' })
+  revealContact(@Body() dto: RevealContactDto, @CurrentUser() user: User | null) {
+    return this.service.revealContact(dto, customerId(user));
+  }
+
   @Public()
   @UseGuards(OptionalJwtGuard)
   @Post()
