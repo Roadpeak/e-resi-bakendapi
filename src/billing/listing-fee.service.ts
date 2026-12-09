@@ -156,7 +156,7 @@ export class ListingFeeService {
 
       // Inside the free window, or nothing live: record it and move on, so the
       // period still shows as settled rather than perpetually pending.
-      if (amount <= 0 || (await this.withinFreeWindow(dev.createdAt, period, cfg.freeMonths))) {
+      if (amount <= 0 || (await this.withinFreeWindow(dev.createdAt, period, cfg.freeMonths)) || (await this.pricing.chargesWaived(dev.user.id))) {
         await this.upsertRun(dev.id, period, listingCount, 0, cfg.currency, 'SKIPPED');
         summary.skipped++;
         continue;

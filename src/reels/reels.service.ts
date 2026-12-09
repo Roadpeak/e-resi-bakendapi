@@ -74,7 +74,8 @@ export class ReelsService implements OnModuleInit {
     throw new ForbiddenException('Reels are for agents and developers');
   }
 
-  private async fee() {
+  private async fee(userId?: string) {
+    if (await this.pricing.chargesWaived(userId)) return 0;
     const n = Number(await this.pricing.getSetting('reels_unlock_fee', '49'));
     return Number.isFinite(n) && n > 0 ? n : 0;
   }
@@ -87,7 +88,7 @@ export class ReelsService implements OnModuleInit {
 
   async state(userId: string) {
     const o = await this.ownerOf(userId);
-    const [price, currency] = await Promise.all([this.fee(), this.pricing.platformCurrency()]);
+    const [price, currency] = await Promise.all([this.fee(userId), this.pricing.platformCurrency()]);
     // Made free after they were invoiced: they are in.
     if (!o.reelsUnlockedAt && price === 0) {
       await this.markUnlocked(o.kind, o.id);
@@ -105,7 +106,7 @@ export class ReelsService implements OnModuleInit {
   async unlock(userId: string) {
     const o = await this.ownerOf(userId);
     if (o.reelsUnlockedAt) return this.state(userId);
-    const price = await this.fee();
+    const price = await this.fee(userId);
     if (price === 0) {
       await this.markUnlocked(o.kind, o.id);
       return this.state(userId);

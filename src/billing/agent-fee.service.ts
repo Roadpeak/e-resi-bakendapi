@@ -250,7 +250,7 @@ export class AgentFeeService {
 
       // First month free by default. Recorded as SKIPPED so the period reads
       // as settled rather than perpetually pending.
-      if (amount <= 0 || this.withinFreeWindow(agent.createdAt, period, cfg.freeMonths)) {
+      if (amount <= 0 || this.withinFreeWindow(agent.createdAt, period, cfg.freeMonths) || (await this.pricing.chargesWaived(agent.user.id))) {
         await this.upsertRun(agent.id, period, 0, cfg.currency, 'SKIPPED', null);
         summary.skipped++;
         continue;

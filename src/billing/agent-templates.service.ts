@@ -138,10 +138,11 @@ export class AgentTemplatesService implements OnModuleInit {
   /** The gallery: every active template with this agent's access to it. */
   async mine(userId: string) {
     const a = await this.agentOf(userId);
-    const [rows, unlocks, currency] = await Promise.all([
+    const [rows, unlocks, currency, waived] = await Promise.all([
       this.prisma.agentSiteTemplate.findMany({ where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] }),
       this.prisma.agentTemplateUnlock.findMany({ where: { agentId: a.id } }),
       this.pricing.platformCurrency(),
+      this.pricing.chargesWaived(userId),
     ]);
     const invoiceIds = unlocks.filter((u) => !u.paidAt && u.invoiceId).map((u) => u.invoiceId!);
     const invoices = invoiceIds.length
@@ -158,7 +159,8 @@ export class AgentTemplatesService implements OnModuleInit {
         const u = unlocks.find((x) => x.templateKey === t.key);
         return {
           key: t.key, name: t.name, description: t.description, tier: t.tier, unlockPrice: t.unlockPrice,
-          free: this.isFree(t),
+          // A free account sees every template as free; choosing one unlocks it for good.
+          free: this.isFree(t) || waived,
           unlocked: this.isFree(t) || !!u?.paidAt,
           invoice: u?.invoiceId ? invoices.find((i) => i.id === u.invoiceId) ?? null : null,
         };
@@ -175,7 +177,7 @@ export class AgentTemplatesService implements OnModuleInit {
     const t = await this.prisma.agentSiteTemplate.findUnique({ where: { key } });
     if (!t || !t.isActive) throw new NotFoundException('Template not found');
     const existing = await this.prisma.agentTemplateUnlock.findUnique({ where: { agentId_templateKey: { agentId: a.id, templateKey: key } } });
-    if (this.isFree(t) || existing?.paidAt) {
+    if (this.isFree(t) || existing?.paidAt || (await this.pricing.chargesWaived(userId))) {
       await this.prisma.agentTemplateUnlock.upsert({
         where: { agentId_templateKey: { agentId: a.id, templateKey: key } },
         update: { paidAt: existing?.paidAt ?? new Date() },
@@ -210,7 +212,10 @@ export class AgentTemplatesService implements OnModuleInit {
     if (!t || !t.isActive) throw new NotFoundException('Template not found');
     if (!this.isFree(t)) {
       const u = await this.prisma.agentTemplateUnlock.findUnique({ where: { agentId_templateKey: { agentId: a.id, templateKey: key } } });
-      if (!u?.paidAt) throw new BadRequestException(`Unlock ${t.name} first`);
+      if (!u?.paidAt) {
+        if (!(await this.pricing.chargesWaived(userId))) throw new BadRequestException(`Unlock ${t.name} first`);
+        return this.unlock(userId, key);
+      }
     }
     await this.prisma.agentProfile.update({ where: { id: a.id }, data: { siteTemplate: key } });
     return this.mine(userId);

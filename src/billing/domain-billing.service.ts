@@ -125,7 +125,7 @@ export class DomainBillingService implements OnModuleInit {
     }
 
     const { custom, currency } = await this.prices();
-    if (custom.amount <= 0) {
+    if (custom.amount <= 0 || (await this.pricing.chargesWaived(ownerUserId(p)))) {
       await this.prisma.property.update({
         where: { id: p.id },
         data: { domainBillingMode: 'ONE_TIME', domainFee: 0, domainPaidAt: new Date(), domainInvoiceId: null },
@@ -186,7 +186,7 @@ export class DomainBillingService implements OnModuleInit {
     if (p.subdomainActivatedAt) return { activated: true as const };
 
     const { subdomain, currency } = await this.prices();
-    if (opts.grant || subdomain.amount <= 0) {
+    if (opts.grant || subdomain.amount <= 0 || (await this.pricing.chargesWaived(ownerUserId(p)))) {
       if (p.subdomainInvoiceId) await this.invoices.cancel(p.subdomainInvoiceId);
       await this.prisma.property.update({
         where: { id: p.id }, data: { subdomainActivatedAt: new Date(), subdomainInvoiceId: null },
@@ -286,7 +286,7 @@ export class DomainBillingService implements OnModuleInit {
     for (const p of due) {
       try {
         const amount = p.domainFee ?? 0;
-        if (amount <= 0) {
+        if (amount <= 0 || (await this.pricing.chargesWaived(ownerUserId(p)))) {
           await this.prisma.property.update({ where: { id: p.id }, data: { domainPaidThrough: addMonth(p.domainPaidThrough ?? now) } });
           continue;
         }

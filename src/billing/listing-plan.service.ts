@@ -231,7 +231,7 @@ export class ListingPlanService implements OnModuleInit {
     const freeTill = await this.freeUntil(owner);
     const enabled = await this.feeEnabled(owner.type);
     const amount = await this.price(owner.type, plan, owner.agentKind);
-    if (!enabled || amount <= 0 || freeTill) {
+    if (!enabled || amount <= 0 || freeTill || (await this.pricing.chargesWaived(owner.userId))) {
       await this.prisma.property.update({
         where: { id: p.id },
         data: {
@@ -275,7 +275,7 @@ export class ListingPlanService implements OnModuleInit {
 
     const now = new Date();
     const freeTill = await this.freeUntil(owner);
-    if (!(await this.feeEnabled(owner.type)) || amount <= 0 || freeTill) {
+    if (!(await this.feeEnabled(owner.type)) || amount <= 0 || freeTill || (await this.pricing.chargesWaived(owner.userId))) {
       await this.prisma.property.update({
         where: { id: p.id },
         data: { listingPlan: plan, listingPaidThrough: plan === 'MONTHLY' ? (freeTill ?? now) : null },
@@ -293,6 +293,33 @@ export class ListingPlanService implements OnModuleInit {
     });
     const inv = await this.invoice(p, owner, plan);
     return { state: inv && (await this.tryCharge(inv)) ? 'PAID' : 'DUE', ...out };
+  }
+
+  /**
+   * An account made free: its listings waiting on a fee, or paused for one,
+   * go live, and their open fee invoices are withdrawn. Returns how many.
+   */
+  async freeWaiting(userId: string) {
+    const waiting = await this.prisma.property.findMany({
+      where: {
+        status: { in: [PropertyStatus.PENDING_PAYMENT, PropertyStatus.PAUSED] },
+        OR: [{ developer: { userId } }, { listedByAgent: { userId } }],
+        // Paused for another reason (by the owner or an admin) stays paused.
+        AND: [{ OR: [{ status: PropertyStatus.PENDING_PAYMENT }, { listingInvoiceId: { not: null } }] }],
+      },
+      select: { id: true, listingInvoiceId: true, listingPlan: true },
+    });
+    for (const w of waiting) {
+      if (w.listingInvoiceId) await this.invoices.cancel(w.listingInvoiceId).catch(() => undefined);
+      await this.prisma.property.update({
+        where: { id: w.id },
+        data: {
+          status: PropertyStatus.ACTIVE, listingInvoiceId: null, listingGraceEndsAt: null,
+          ...(w.listingPlan === 'MONTHLY' && { listingPaidThrough: new Date() }),
+        },
+      });
+    }
+    return waiting.length;
   }
 
   /** Paid (or waived) listing invoice: put the listing live, move its cycle on. */
@@ -415,6 +442,13 @@ export class ListingPlanService implements OnModuleInit {
       }
     }
 
+    // 1b. Accounts an admin made free: their waiting listings go (back) live.
+    const free = await this.prisma.user.findMany({
+      where: { chargesWaivedAt: { not: null }, OR: [{ chargesWaivedUntil: null }, { chargesWaivedUntil: { gt: now } }] },
+      select: { id: true },
+    });
+    for (const u of free) out.freed += await this.freeWaiting(u.id);
+
     // 2. Announced plan changes that are now due.
     const due = await this.prisma.property.findMany({
       where: { listingPendingPlanAt: { lte: now }, listingPendingPlan: { not: null } },
@@ -434,7 +468,7 @@ export class ListingPlanService implements OnModuleInit {
       } else {
         // Monthly → one-time: bill the one-time fee once; settle() switches the plan.
         await this.prisma.property.update({ where: { id: p.id }, data: clear });
-        if (!(await this.feeEnabled(owner.type)) || p.listingInvoiceId) {
+        if (!(await this.feeEnabled(owner.type)) || p.listingInvoiceId || (await this.pricing.chargesWaived(owner.userId))) {
           await this.prisma.property.update({ where: { id: p.id }, data: { listingPlan: 'ONE_TIME', listingPaidThrough: null } });
         } else {
           const inv = await this.invoice(p, owner, 'ONE_TIME');
@@ -457,8 +491,8 @@ export class ListingPlanService implements OnModuleInit {
     }) as PropertyRow[];
     for (const p of renewals) {
       const owner = this.ownerOf(p); if (!owner) continue;
-      if (!(await this.feeEnabled(owner.type))) {
-        // Free: keep the cycle moving without charging.
+      if (!(await this.feeEnabled(owner.type)) || (await this.pricing.chargesWaived(owner.userId))) {
+        // Free (fee off, or this account made free): keep the cycle moving without charging.
         await this.prisma.property.update({ where: { id: p.id }, data: { listingPaidThrough: addMonth(now) } });
         continue;
       }

@@ -587,6 +587,35 @@ export class InvoicesService {
     return updated;
   }
 
+  /**
+   * An account an admin just made free: every open bill that isn't for
+   * production work is waived (not paid: no receipt, revenue ignores it) and
+   * whatever paying would have unlocked is unlocked. No notice per invoice;
+   * the caller tells the person once.
+   */
+  async waiveOpenForFreeAccount(userId: string, actorId: string, reason: string) {
+    const open = await this.prisma.invoice.findMany({
+      where: { userId, status: { in: ['DRAFT', 'ISSUED', 'OVERDUE'] }, kind: { notIn: ['PRODUCTION', 'SERVICE_REQUEST'] } },
+    });
+    for (const invoice of open) {
+      const updated = await this.prisma.invoice.update({
+        where: { id: invoice.id },
+        data: { status: 'WAIVED', waivedAt: new Date(), waivedById: actorId, waiverReason: reason.slice(0, 500), terminatesAt: null },
+      });
+      const note = `Free account: ${reason}`.slice(0, 500);
+      if (invoice.listingFeeRunId) {
+        await this.prisma.listingFeeRun.update({ where: { id: invoice.listingFeeRunId }, data: { status: 'SKIPPED', failureText: note } }).catch(() => undefined);
+      }
+      if (invoice.agentFeeRunId) {
+        const run = await this.prisma.agentFeeRun.update({ where: { id: invoice.agentFeeRunId }, data: { status: 'SKIPPED', failureText: note, graceEndsAt: null }, select: { agentId: true } }).catch(() => null);
+        if (run) await this.prisma.agentProfile.update({ where: { id: run.agentId }, data: { isListed: true, suspendedAt: null } }).catch(() => undefined);
+      }
+      const hook = this.paidHooks.get(invoice.kind);
+      if (hook) await hook(updated).catch((e) => this.logger.error(`Free-account hook ${invoice.number}: ${(e as Error).message}`));
+    }
+    return open.length;
+  }
+
   // ─── Paying an invoice ───────────────────────────────────────────────────
 
   /**

@@ -284,6 +284,12 @@ model User {
   reelLikes           ReelLike[]
   reelComments        ReelComment[]
   reelViews           ReelView[]
+  /// Set by an admin: this account pays nothing except production work
+  /// (listing fees, templates, reels, websites and domains are free) until
+  /// `chargesWaivedUntil`, or until turned off when that is empty.
+  chargesWaivedAt     DateTime?
+  chargesWaivedUntil  DateTime?
+  chargesWaivedNote   String?
   email               String           @unique
   password            String?
   role                UserRole         @default(BUYER)

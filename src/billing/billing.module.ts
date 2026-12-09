@@ -19,15 +19,17 @@ import { AgentSiteLeadsService } from './agent-site-leads.service.js';
 import { SupportThrottlerGuard } from '../support/support-throttler.guard.js';
 import { AgentTemplatesAdminController } from './agent-templates.controller.js';
 import { DomainsModule } from '../domains/domains.module.js';
+import { FreeAccountsService } from './free-accounts.service.js';
+import { FreeAccountsController } from './free-accounts.controller.js';
 
 @Module({
   // AdminModule supplies PricingService; NotificationsModule the in-app feed.
   imports: [forwardRef(() => AdminModule), NotificationsModule, DomainsModule],
-  controllers: [BillingController, AgentSiteController, AgentTemplatesAdminController],
+  controllers: [BillingController, AgentSiteController, AgentTemplatesAdminController, FreeAccountsController],
   providers: [
     DocumentPdfService,
     BillingService, PaymentProvidersService, PaystackService,
-    ListingFeeService, AgentFeeService, InvoicesService, DomainBillingService, ListingPlanService, AgentSiteService, AgentTemplatesService, AgentSiteContentService, AgentSiteLeadsService, SupportThrottlerGuard,
+    ListingFeeService, AgentFeeService, InvoicesService, DomainBillingService, ListingPlanService, AgentSiteService, AgentTemplatesService, AgentSiteContentService, AgentSiteLeadsService, SupportThrottlerGuard, FreeAccountsService,
   ],
   exports: [DocumentPdfService, AgentSiteLeadsService, BillingService, PaystackService, ListingFeeService, AgentFeeService, InvoicesService, DomainBillingService, ListingPlanService],
 })

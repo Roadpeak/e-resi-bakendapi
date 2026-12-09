@@ -247,6 +247,16 @@ export class PricingService {
   }
 
   /** Convenience read used by billing and the public catalogue. */
+  /**
+   * True when an admin has made this account free: every charge except
+   * production work (media production and custom service requests) is skipped.
+   */
+  async chargesWaived(userId?: string | null): Promise<boolean> {
+    if (!userId) return false;
+    const u = await this.prisma.user.findUnique({ where: { id: userId }, select: { chargesWaivedAt: true, chargesWaivedUntil: true } });
+    return !!u?.chargesWaivedAt && (!u.chargesWaivedUntil || u.chargesWaivedUntil > new Date());
+  }
+
   async getSetting(key: string, fallback: string): Promise<string> {
     const row = await this.prisma.platformSetting.findUnique({ where: { key } });
     return row?.value ?? fallback;

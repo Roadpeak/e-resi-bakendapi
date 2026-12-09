@@ -63,12 +63,15 @@ export class AgentSiteService implements OnModuleInit {
     this.invoices.onPaid('AGENT_SITE', (inv) => this.fulfil(inv));
   }
 
-  async prices() {
-    const [sub, custom, currency] = await Promise.all([
+  /** What this agent pays; nothing when an admin made their account free. */
+  async prices(userId?: string) {
+    const [sub, custom, currency, waived] = await Promise.all([
       this.pricing.getSetting('agent_site_fee', '0'),
       this.pricing.getSetting('agent_site_domain_fee', '0'),
       this.pricing.platformCurrency(),
+      this.pricing.chargesWaived(userId),
     ]);
+    if (waived) return { currency, subdomain: 0, customDomain: 0 };
     return { currency, subdomain: Math.max(0, Number(sub) || 0), customDomain: Math.max(0, Number(custom) || 0) };
   }
 
@@ -88,7 +91,7 @@ export class AgentSiteService implements OnModuleInit {
       return inv && !['PAID', 'CANCELLED', 'WAIVED'].includes(inv.status) ? inv : null;
     };
     return {
-      prices: await this.prices(),
+      prices: await this.prices(userId),
       verified: a.kybStatus === KybStatus.APPROVED,
       handle: a.siteHandle,
       activatedAt: a.siteActivatedAt,
@@ -141,7 +144,7 @@ export class AgentSiteService implements OnModuleInit {
     await this.prisma.agentProfile.update({ where: { id: a.id }, data: { siteHandle: handle } });
     if (a.siteActivatedAt) return this.mine(userId);
 
-    const { subdomain, currency } = await this.prices();
+    const { subdomain, currency } = await this.prices(userId);
     if (subdomain <= 0) {
       if (a.siteInvoiceId) await this.invoices.cancel(a.siteInvoiceId).catch(() => undefined);
       await this.prisma.agentProfile.update({ where: { id: a.id }, data: { siteActivatedAt: new Date(), siteInvoiceId: null } });
@@ -197,7 +200,7 @@ export class AgentSiteService implements OnModuleInit {
       data: { siteCustomDomain: domain, siteDomainExternalId: null, siteDomainProvider: null, siteDomainNameservers: [], siteDomainError: null },
     });
 
-    const { customDomain, currency } = await this.prices();
+    const { customDomain, currency } = await this.prices(userId);
     if (a.siteDomainPaidAt || customDomain <= 0) {
       if (!a.siteDomainPaidAt) await this.prisma.agentProfile.update({ where: { id: a.id }, data: { siteDomainPaidAt: new Date() } });
       await this.connect(a.id, domain);
