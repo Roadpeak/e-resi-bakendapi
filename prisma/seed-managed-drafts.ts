@@ -30,13 +30,14 @@ import { BATCH as BATCH_4 } from './managed-drafts/batch-4.js';
 import { BATCH as BATCH_5 } from './managed-drafts/batch-5.js';
 import { BATCH as BATCH_6 } from './managed-drafts/batch-6.js';
 import { BATCH as BATCH_7 } from './managed-drafts/batch-7.js';
+import { BATCH as BATCH_8 } from './managed-drafts/batch-8.js';
 
 /**
  * One batch per run, the newest unless --batch=N says otherwise. Drafts are
  * matched by name, so going back over an old batch would recreate any that the
  * team has since renamed or deleted.
  */
-const BATCHES: (DraftListing | DraftRental)[][] = [BATCH_1, BATCH_2, BATCH_3, BATCH_4, BATCH_5, BATCH_6, BATCH_7];
+const BATCHES: (DraftListing | DraftRental)[][] = [BATCH_1, BATCH_2, BATCH_3, BATCH_4, BATCH_5, BATCH_6, BATCH_7, BATCH_8];
 
 /** Positions from OpenStreetMap. Distances are straight-line, as in the wizard. */
 const LANDMARKS: [string, AmenityType, number, number][] = [
