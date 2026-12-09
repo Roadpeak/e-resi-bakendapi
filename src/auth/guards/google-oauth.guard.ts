@@ -44,12 +44,15 @@ export class GoogleOAuthGuard extends AuthGuard('google') {
     const req = context.switchToHttp().getRequest<Request>();
     const role = String(req.query.role ?? '').toUpperCase();
     const next = safeNext(req.query.next);
+    // The phone app's PKCE challenge: the callback then hands the app a code instead of the website a token.
+    const challenge = String(req.query.app_challenge ?? '');
+    const app = /^[A-Za-z0-9_-]{43}$/.test(challenge) ? challenge : '';
 
     return {
       // Only these two are offered; the callback re-validates rather than
       // trusting whatever comes back. An internal return path rides along
       // (e.g. an agent website's "chat" button → straight into that chat).
-      state: `${role === 'TENANT' ? 'TENANT' : 'INVESTOR'}${next ? `|${Buffer.from(next).toString('base64url')}` : ''}`,
+      state: `${role === 'TENANT' ? 'TENANT' : 'INVESTOR'}${next || app ? `|${next ? Buffer.from(next).toString('base64url') : ''}` : ''}${app ? `|${app}` : ''}`,
     };
   }
 }

@@ -223,6 +223,39 @@ export class AuthService {
     return { accessToken: this.signAccess(user), user: shaped };
   }
 
+  // ─── Phone app sign-in hand-off ─────────────────────────────────────────────
+
+  /**
+   * The phone app signs in with Google in the system's sign-in sheet, which
+   * can't hand the app a cookie. The callback instead returns this short-lived
+   * code to the app's own address (eresi://auth). It is bound to a challenge
+   * the app made (PKCE): another app that catches the redirect can't use it
+   * without the secret only the e-resi app holds. Signed with its own secret,
+   * so a code is never accepted as an access token.
+   */
+  private appCodeSecret(): string {
+    return `${this.config.getOrThrow<string>('JWT_SECRET')}:app-code`;
+  }
+
+  appCode(userId: string, challenge: string): string {
+    return this.jwt.sign({ sub: userId, ch: challenge, typ: 'app-code' }, { secret: this.appCodeSecret(), expiresIn: '2m' });
+  }
+
+  async exchangeAppCode(code: string, verifier: string, res: Response): Promise<{ accessToken: string; user: SafeUser }> {
+    let claims: { sub?: string; ch?: string; typ?: string };
+    try {
+      claims = this.jwt.verify(code, { secret: this.appCodeSecret() });
+    } catch {
+      throw new UnauthorizedException('That sign-in has expired. Please try again.');
+    }
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    if (claims.typ !== 'app-code' || !claims.sub || claims.ch !== challenge) throw new UnauthorizedException('That sign-in could not be confirmed. Please try again.');
+    const user = await this.prisma.user.findUnique({ where: { id: claims.sub } });
+    if (!user) throw new UnauthorizedException('That sign-in could not be confirmed. Please try again.');
+    if (!user.isActive) throw new ForbiddenException('Account is disabled');
+    return this.issueSession(user, res);
+  }
+
   // ─── Google OAuth ───────────────────────────────────────────────────────────
 
   /**

@@ -29,6 +29,7 @@ import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { SendVerificationCodeDto, VerifyCodeDto } from './dto/verify-code.dto.js';
 import { UpdateProfileDto } from './dto/update-profile.dto.js';
 import { GoogleOneTapDto } from './dto/google-one-tap.dto.js';
+import { AppExchangeDto } from './dto/app-exchange.dto.js';
 
 /**
  * The role chosen before the redirect, carried in OAuth `state`.
@@ -40,6 +41,12 @@ import { GoogleOneTapDto } from './dto/google-one-tap.dto.js';
  */
 function parseOAuthRole(state: string): 'INVESTOR' | 'TENANT' {
   return state.split('|')[0].toUpperCase() === 'TENANT' ? 'TENANT' : 'INVESTOR';
+}
+
+/** The phone app's PKCE challenge, when the app started this sign-in. */
+function parseOAuthApp(state: string): string | null {
+  const ch = state.split('|')[2] ?? '';
+  return /^[A-Za-z0-9_-]{43}$/.test(ch) ? ch : null;
 }
 
 /** The return path carried in OAuth state, re-validated. */
@@ -104,13 +111,20 @@ export class AuthController {
     const appUrl = resolveAppUrl(this.config);
     const state = String(req.query.state ?? '');
     const next = parseOAuthNext(state);
+    const app = parseOAuthApp(state);
 
     try {
       const profile = req.user as GoogleProfile | undefined;
       if (!profile) throw new Error('No profile returned from Google');
 
       const role = parseOAuthRole(state);
-      const { accessToken } = await this.authService.googleSignIn(profile, role, res);
+      const { accessToken, user } = await this.authService.googleSignIn(profile, role, res);
+
+      // The phone app: back to the app with a one-time code it alone can redeem.
+      if (app) {
+        res.redirect(`eresi://auth?code=${encodeURIComponent(this.authService.appCode(user.id, app))}`);
+        return;
+      }
 
       // The access token goes back in the URL fragment, not the query string:
       // a fragment is never sent to the server and stays out of access logs,
@@ -119,6 +133,7 @@ export class AuthController {
       res.redirect(`${appUrl}/google/complete${next ? `?next=${encodeURIComponent(next)}` : ''}#access_token=${encodeURIComponent(accessToken)}`);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Google sign-in failed';
+      if (app) { res.redirect(`eresi://auth?error=${encodeURIComponent(message)}`); return; }
       res.redirect(`${appUrl}/login?error=${encodeURIComponent(message)}${next ? `&redirect=${encodeURIComponent(next)}` : ''}`);
     }
   }
@@ -128,6 +143,14 @@ export class AuthController {
    * Public by design (it is embedded in every Google sign-in button); serving
    * it here keeps it in one place instead of a second frontend build variable.
    */
+  @Public()
+  @Post('app/exchange')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Phone app: trade the Google sign-in code for a session' })
+  appExchange(@Body() dto: AppExchangeDto, @Res({ passthrough: true }) res: Response) {
+    return this.authService.exchangeAppCode(dto.code, dto.verifier, res);
+  }
+
   @Public()
   @Get('google/client-id')
   @ApiOperation({ summary: 'Public: Google client ID for One Tap' })
