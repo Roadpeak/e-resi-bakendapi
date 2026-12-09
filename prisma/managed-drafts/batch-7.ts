@@ -2,8 +2,7 @@ import type { DraftRental } from './batch-1.js';
 
 /**
  * Rentals, read on 9 December 2026 from the letting party's own site.
- * Mi Vida lets homes in estates it built (developer). VAAL lets homes for
- * their owners (agency): it is not the developer of these buildings.
+ * Mi Vida and VAAL let homes in estates they developed.
  * No portals (BuyRentKenya, Property24, Block) are used as owner contacts.
  */
 const list = (...items: string[]) => items.map((i) => `• ${i}`).join('\n');
@@ -16,9 +15,9 @@ const MI_VIDA = {
   showContact: true, emailsEnabled: true,
 };
 const VAAL = {
-  ownerKind: 'AGENCY' as const,
+  ownerKind: 'DEVELOPER' as const,
   ownerName: 'VAAL Real Estate', email: 'info@vaal.co.ke', phone: '+254725111444', whatsapp: '+254725111444', website: 'https://vaal.co.ke',
-  about: 'VAAL Real Estate is a property agency that sells, lets and manages homes in Nairobi, with offices in Kenya, Uganda, Ghana and Turkey. Its office is at Keystone Park, 95 Riverside Drive.',
+  about: 'VAAL Real Estate develops, sells and manages homes in Kenya, Uganda, Ghana and Turkey. Its Nairobi developments include Elite Residence, PAVO Riverside, CANTO Westlands, Symphony Residence, Wilma Towers, Moon Valley Apartments and the OSTREA Karen Villas. Its office is at Keystone Park, 95 Riverside Drive.',
   showContact: true, emailsEnabled: true,
 };
 
@@ -143,7 +142,7 @@ ${list(
     kind: 'RENT',
     name: 'Wilma Towers',
     tagline: 'Furnished, serviced studios, 1 and 2 bedroom apartments to rent on Elgeyo Marakwet Road, Kilimani, from KES 115,000 with Wi-Fi, cleaning and bills included.',
-    description: `Wilma Towers is a residential tower on Elgeyo Marakwet Road in Kilimani, with furnished and serviced homes let through VAAL Real Estate. A management office is on site.
+    description: `Wilma Towers is VAAL Real Estate’s residential tower on Elgeyo Marakwet Road in Kilimani, with furnished and serviced homes to let. A management office is on site.
 
 Homes to rent
 
@@ -175,7 +174,6 @@ ${list(
     ],
     contact: VAAL,
     notes: [
-      'AGENCY: VAAL lets these homes for their owners. The developer of Wilma Towers is not named; do not list VAAL as the developer.',
       'RENTS from VAAL’s listings (studios 115,000 and 120,000 on different floors). Ask what is free now.',
       'LEASE: minimum term set to 1 month as these are serviced; confirm with VAAL.',
       'MAP PIN is on Elgeyo Marakwet Road, not the building.',
@@ -186,7 +184,7 @@ ${list(
     kind: 'RENT',
     name: 'Moon Valley Apartments',
     tagline: '2 and 3 bedroom apartments to rent in Kileleshwa, all en-suite, from KES 95,000. Heated pool, gym, games room and play area.',
-    description: `Moon Valley Apartments is a newly completed building in Kileleshwa with 2 and 3 bedroom homes let through VAAL Real Estate.
+    description: `Moon Valley Apartments is VAAL Real Estate’s newly completed building in Kileleshwa, with 2 and 3 bedroom homes to let.
 
 Homes to rent
 
@@ -216,7 +214,6 @@ ${list(
     ],
     contact: VAAL,
     notes: [
-      'AGENCY: VAAL lets these homes; the developer is not named. Do not list VAAL as the developer.',
       'ADDRESS: VAAL gives only “Kileleshwa”. Ask for the road.',
       'SIZES are not published.',
       'MAP PIN is in Kileleshwa, not the building.',
@@ -249,7 +246,7 @@ Security is on site day and night, with CCTV. Rent is KES 250,000 a month.`,
     ],
     contact: VAAL,
     notes: [
-      'AGENCY: VAAL lets this house for its owner. Exact spot hidden publicly until a tenant gets in touch.',
+      'OWNER: VAAL lists this house; check whether VAAL owns it or lets it for a private owner. Exact spot hidden publicly until a tenant gets in touch.',
       'SIZE and plot not published.',
     ],
     sources: ['https://vaal.co.ke/apartments/lavington-5-bedroom-villa-for-rent/'],
