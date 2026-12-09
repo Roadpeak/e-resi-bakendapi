@@ -3254,6 +3254,8 @@ model ManagedListingEmail {
   subject   String
   sentTo    String
   ok        Boolean
+  /// The email as it went out, for the admin log.
+  html      String?
   createdAt DateTime       @default(now())
 
   @@index([listingId, kind, createdAt])
@@ -3421,6 +3423,8 @@ model AutomationSend {
   facts        Json?
   /// Links in this email, so click tracking only forwards to these.
   links        String[]
+  /// The email as it went out (without tracking), for the admin log.
+  html         String?
   sentAt       DateTime        @default(now())
   openedAt     DateTime?
   clickedAt    DateTime?

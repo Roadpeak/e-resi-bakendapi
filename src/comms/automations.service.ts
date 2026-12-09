@@ -293,6 +293,34 @@ export class AutomationsService {
     };
   }
 
+  /**
+   * One sent email, as the person got it. Emails sent before copies were kept
+   * are rebuilt from the numbers they used and today's words.
+   */
+  async viewSend(id: string) {
+    const s = await this.prisma.automationSend.findUnique({ where: { id }, include: { automation: true } });
+    if (!s) throw new NotFoundException('Email not found');
+    if (s.html) return { subject: s.subject, to: s.email, at: s.sentAt, html: s.html, rebuilt: false };
+    const rule = RULE.get(s.automation.key);
+    if (!rule) return { subject: s.subject, to: s.email, at: s.sentAt, html: null, rebuilt: true };
+    const { summary, ...vars } = (s.facts ?? {}) as Record<string, string>;
+    const u = await this.prisma.user.findUnique({ where: { id: s.userId }, select: who });
+    const p = { email: s.email, firstName: u?.firstName, name: s.name ?? undefined, company: u?.agentProfile?.displayName ?? u?.developerProfile?.companyName };
+    const out = this.render(rule, s.automation, { vars, summary: summary ?? '', cta: s.links.at(-1) ?? this.comms.appUrl }, p);
+    return { subject: s.subject, to: s.email, at: s.sentAt, html: out.html, rebuilt: true };
+  }
+
+  /** One owner reminder, as sent. */
+  async viewOwnerSend(id: string) {
+    const r = await this.prisma.managedListingEmail.findUnique({ where: { id }, select: { kind: true } });
+    if (!r) throw new NotFoundException('Email not found');
+    const rule = OWNER_RULES.find((x) => x.kind === r.kind);
+    const row = rule ? (await this.rows()).find((x) => x.key === rule.key) : undefined;
+    const v = await this.owners.viewSent(id, row ? { subject: row.subject, heading: row.heading, body: row.body } : undefined);
+    if (!v) throw new NotFoundException('Email not found');
+    return v;
+  }
+
   /** The next few owners in line, for the admin page. */
   private async ownersNext() {
     const head = this.ownerLine.slice(0, 5);
@@ -481,6 +509,8 @@ export class AutomationsService {
       data: { automationId: row.id, userId, email: person.email, name, subject: fill(parts.subject, p), status: 'SENDING', facts: { summary: facts.summary, ...facts.vars }, links: linksIn(filled) },
     });
     const sig = this.comms.signId(send.id);
+    // A clean copy for the admin log: no tracking, so reading it there counts nothing.
+    await this.prisma.automationSend.update({ where: { id: send.id }, data: { html: this.render(RULE.get(row.key)!, row, facts, p).html } }).catch(() => undefined);
     const out = renderCampaign(parts, p, {
       track: (u) => `${this.comms.apiUrl}/comms/c/${send.id}?s=${sig}&u=${encodeURIComponent(u)}`,
       pixel: `${this.comms.apiUrl}/comms/o/${send.id}?s=${sig}`,

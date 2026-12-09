@@ -127,9 +127,12 @@ export class ManagedMailService {
   private async send(m: ManagedRow, kind: OwnerEmailKind, p: {
     subject: string; heading: string; paragraphs: string[]; stats?: ListingStats;
   }): Promise<boolean> {
-    const ok = await this.mail.sendListingUpdate(m.email!, p.subject, this.params(m, p));
+    const params = this.params(m, p);
+    const ok = await this.mail.sendListingUpdate(m.email!, p.subject, params);
+    // Kept without the owner's stop link, so reading it in admin can't unsubscribe them.
+    const html = renderListingUpdate({ ...params, unsubscribeUrl: '#' });
     await this.prisma.managedListingEmail.create({
-      data: { listingId: m.id, kind, subject: p.subject, sentTo: m.email!, ok },
+      data: { listingId: m.id, kind, subject: p.subject, sentTo: m.email!, ok, html },
     }).catch((e) => this.logger.error(`Log ${kind} for ${m.id}: ${(e as Error).message}`));
     return ok;
   }
@@ -358,6 +361,19 @@ export class ManagedMailService {
       real: true, name: `${this.nameOf(m)} (${m.ownerName})`, subject: this.fillCopy(copy.subject, vars),
       html: renderListingUpdate(this.params(m, { heading: this.fillCopy(copy.heading, vars), paragraphs: this.fillCopy(copy.body, vars).split(/\n{2,}/).filter(Boolean), ...(active && { stats }) })),
     };
+  }
+
+  /**
+   * One owner email for the admin log: as sent, or for older ones (sent before
+   * emails were kept) rebuilt with today's words and numbers.
+   */
+  async viewSent(id: string, copy?: Pick<ClaimCopy, 'subject' | 'heading' | 'body'>) {
+    const r = await this.prisma.managedListingEmail.findUnique({ where: { id } });
+    if (!r) return null;
+    if (r.html) return { subject: r.subject, to: r.sentTo, at: r.createdAt, html: r.html, rebuilt: false };
+    if (!copy) return { subject: r.subject, to: r.sentTo, at: r.createdAt, html: null, rebuilt: true };
+    const p = await this.previewClaimReminder(copy, r.listingId);
+    return { subject: r.subject, to: r.sentTo, at: r.createdAt, html: p.real ? p.html : null, rebuilt: true };
   }
 
   /** Recent reminders, for the admin log. */
