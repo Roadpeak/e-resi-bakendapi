@@ -9,6 +9,7 @@ import { UserRole } from '@prisma/client';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { Public } from '../common/decorators/public.decorator.js';
 import { ListingPlanService } from './listing-plan.service.js';
+import { PricingService } from '../admin/pricing.service.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
 import { PayInvoiceMpesaDto, PayMpesaDto, PaypalConfirmDto } from './dto/link-method.dto.js';
 import { BillingService } from './billing.service.js';
@@ -28,6 +29,7 @@ export class BillingController {
     private readonly agentFees: AgentFeeService,
     private readonly invoices: InvoicesService,
     private readonly listingPlans: ListingPlanService,
+    private readonly pricing: PricingService,
   ) {}
 
   // ─── Invoices & receipts ────────────────────────────────────────────────
@@ -139,6 +141,12 @@ export class BillingController {
   @ApiOperation({ summary: 'Admin: what an agent-fee period collected (period as YYYY-MM)' })
   agentFeeReport(@Param('period') period: string) {
     return this.agentFees.periodReport(period);
+  }
+
+  @Get('free-account')
+  @ApiOperation({ summary: 'Whether the signed-in account is free (no charges except production), and until when' })
+  async myFreeAccount(@CurrentUser() user: { id: string }) {
+    return { freeAccount: await this.pricing.freeAccount(user.id) };
   }
 
   @Get('agent-fees/mine')

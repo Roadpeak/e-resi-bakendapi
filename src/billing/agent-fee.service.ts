@@ -636,11 +636,14 @@ export class AgentFeeService {
 
     const monthly = agent.kind === AgentKind.COMPANY ? cfg.company : cfg.individual;
     const withTax = Math.round(monthly * (1 + cfg.taxPercent / 100) * 100) / 100;
+    // An account made free by the team pays nothing until it ends.
+    const freeAccount = await this.pricing.freeAccount(userId);
 
     return {
       agent,
       runs,
-      nextCharge: {
+      freeAccount,
+      nextCharge: freeAccount ? null : {
         amount: withTax,
         currency: cfg.currency,
         // Surfaced so a new agent can see the free month rather than being

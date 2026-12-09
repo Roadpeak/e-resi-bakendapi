@@ -66,7 +66,9 @@ export class BillingService {
       }),
     ]);
 
-    const monthlyFee = Number(
+    const freeAccount = await this.pricing.freeAccount(userId);
+    // A free account pays no listing fee, so none is shown as owed.
+    const monthlyFee = freeAccount ? 0 : Number(
       await this.pricing.getSetting('listing_fee_monthly', String(LISTING_FEE_MONTHLY)),
     ) || LISTING_FEE_MONTHLY;
 
@@ -103,7 +105,8 @@ export class BillingService {
     const feePerListing = Number(feeRaw) || LISTING_FEE_MONTHLY;
 
     return {
-      feePerListing,
+      freeAccount,
+      feePerListing: freeAccount ? 0 : feePerListing,
       currency,
       monthly: {
         liveCount: listings.filter((l) => l.monthlyFee > 0).length,

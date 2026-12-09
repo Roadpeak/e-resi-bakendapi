@@ -257,6 +257,14 @@ export class PricingService {
     return !!u?.chargesWaivedAt && (!u.chargesWaivedUntil || u.chargesWaivedUntil > new Date());
   }
 
+  /** The free account's end date, or null for "until switched off"; undefined when the account pays. */
+  async freeAccount(userId?: string | null): Promise<{ until: Date | null } | null> {
+    if (!userId) return null;
+    const u = await this.prisma.user.findUnique({ where: { id: userId }, select: { chargesWaivedAt: true, chargesWaivedUntil: true } });
+    const on = !!u?.chargesWaivedAt && (!u.chargesWaivedUntil || u.chargesWaivedUntil > new Date());
+    return on ? { until: u!.chargesWaivedUntil } : null;
+  }
+
   async getSetting(key: string, fallback: string): Promise<string> {
     const row = await this.prisma.platformSetting.findUnique({ where: { key } });
     return row?.value ?? fallback;
