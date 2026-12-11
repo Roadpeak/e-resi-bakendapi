@@ -106,12 +106,13 @@ export class TranslateService {
 
   private async translateChunk(lang: string, chunk: string[]): Promise<string[] | null> {
     try {
-      const res = await this.client!.messages.create({
+      // Streamed: the SDK will not wait on a long answer otherwise.
+      const res = await this.client!.messages.stream({
         model: MODEL,
         max_tokens: 32000,
         system: SYSTEM(LANGUAGES[lang]),
         messages: [{ role: 'user', content: JSON.stringify(chunk) }],
-      });
+      }).finalMessage();
       const text = res.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
       const json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as { t?: unknown };
       const t = json.t;
