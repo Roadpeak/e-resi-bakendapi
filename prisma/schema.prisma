@@ -3575,3 +3575,17 @@ model AppRelease {
 
   @@unique([platform, build])
 }
+
+/// Site text translated by Claude, stored once per language and reused for everyone.
+model Translation {
+  id        String   @id @default(cuid())
+  /// zh, de, fr, es, pt, ar, ru, ja or sw.
+  lang      String
+  /// sha256 of the English text.
+  hash      String
+  source    String
+  text      String
+  createdAt DateTime @default(now())
+
+  @@unique([lang, hash])
+}
