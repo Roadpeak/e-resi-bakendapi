@@ -38,11 +38,15 @@ export class TranslateService {
   /** The same text asked for twice at once is translated once. */
   private readonly inflight = new Map<string, Promise<string | null>>();
   private spent = { day: '', site: 0, byVisitor: new Map<string, number>() };
+  /** The last thing that went wrong, for the status check. */
+  lastError: { at: string; message: string } | null = null;
 
   constructor(private readonly prisma: PrismaService, config: ConfigService) {
     const key = config.get<string>('ANTHROPIC_API_KEY');
     this.client = key ? new Anthropic({ apiKey: key }) : null;
   }
+
+  status() { return { ready: !!this.client, lastError: this.lastError }; }
 
   /** Each text in the language, in order. Anything not translated comes back as it was. */
   async translate(lang: string, texts: string[], visitor: string): Promise<string[]> {
@@ -117,12 +121,15 @@ export class TranslateService {
       const json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)) as { t?: unknown };
       const t = json.t;
       if (!Array.isArray(t) || t.length !== chunk.length || t.some((x) => typeof x !== 'string')) {
+        this.lastError = { at: new Date().toISOString(), message: `malformed reply: ${text.slice(0, 200)}` };
         this.logger.warn(`Translation to ${lang} came back malformed for ${chunk.length} strings`);
         return null;
       }
       return t as string[];
     } catch (e) {
-      this.logger.warn(`Translation to ${lang} failed: ${e instanceof Error ? e.message : e}`);
+      const message = e instanceof Error ? e.message : String(e);
+      this.lastError = { at: new Date().toISOString(), message: message.slice(0, 300) };
+      this.logger.warn(`Translation to ${lang} failed: ${message}`);
       return null;
     }
   }

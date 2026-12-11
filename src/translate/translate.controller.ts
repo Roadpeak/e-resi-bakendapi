@@ -1,4 +1,4 @@
-import { Body, Controller, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsString, MaxLength } from 'class-validator';
@@ -22,6 +22,11 @@ function ipOf(req: Request) {
 @Controller('translate')
 export class TranslateController {
   constructor(private readonly service: TranslateService) {}
+
+  /** Whether translation is working, and the last error if not. */
+  @Public()
+  @Get('status')
+  status() { return this.service.status(); }
 
   /** The site's text in another language, for anyone reading it. */
   @Public()
