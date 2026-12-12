@@ -7,7 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AgentKind, AgentSpecialty, KybStatus, UserRole } from '@prisma/client';
+import { AgentKind, AgentSpecialty, KybStatus, Prisma, UserRole } from '@prisma/client';
 import { resolveAppUrl } from '../common/app-url.js';
 import { MailService } from '../mail/mail.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -17,6 +17,9 @@ import type { SubmitAgentKycDto } from './dto/submit-agent-kyc.dto.js';
 import type { InviteAgentDto } from './dto/invite-agent.dto.js';
 import type { UpdateAgentProfileDto } from './dto/update-agent-profile.dto.js';
 import type { RevealContactDto } from './dto/reveal-contact.dto.js';
+
+/** What an admin can ask for before giving the verified badge back. */
+export const BADGE_REQUIREMENTS = ['LICENCE', 'LINK', 'DOCUMENT', 'OTHER'] as const;
 
 /** Fields safe to expose publicly — never KYC documents or review notes. */
 const PUBLIC_AGENT_SELECT = {
@@ -38,6 +41,8 @@ const PUBLIC_AGENT_SELECT = {
   socials: true,
   ratingAverage: true,
   ratingCount: true,
+  // Set when an admin has taken the blue badge away; the agent stays listed.
+  badgeRemovedAt: true,
   dealsCompleted: true,
   closedVolume: true,
   createdAt: true,
@@ -305,6 +310,91 @@ export class AgentsService {
       this.logger.error(`Could not notify agent of review: ${(err as Error).message}`);
     }
 
+    return updated;
+  }
+
+  // ─── Verified badge ───────────────────────────────────────────────────────
+
+  /**
+   * Take the blue badge away without delisting.
+   *
+   * The badge is a promise to buyers that e-resi has checked this agent. When
+   * something is missing (a licence, a working link, a document) the admin
+   * pulls the badge and says exactly what is needed; the agent stays visible
+   * and can still work, just without the trust mark, until they provide it.
+   */
+  async removeBadge(id: string, adminId: string, reason: string, requirements: string[]) {
+    const profile = await this.prisma.agentProfile.findUnique({ where: { id }, select: { id: true } });
+    if (!profile) throw new NotFoundException('Agent not found');
+    const why = reason?.trim();
+    if (!why) throw new BadRequestException('Say why the badge is being removed and what is needed');
+    const needs = [...new Set((requirements ?? []).filter((r) => BADGE_REQUIREMENTS.includes(r as never)))];
+
+    const updated = await this.prisma.agentProfile.update({
+      where: { id },
+      data: {
+        badgeRemovedAt: new Date(), badgeRemovedBy: adminId, badgeRemovedReason: why,
+        badgeRequirements: needs, badgeSubmission: Prisma.DbNull, badgeSubmittedAt: null,
+      },
+    });
+    try {
+      await this.events.agentBadgeRemoved(updated.userId, updated.displayName, why, needs);
+    } catch (err) {
+      this.logger.error(`Could not notify agent of badge removal: ${(err as Error).message}`);
+    }
+    return updated;
+  }
+
+  /** Give the badge back, clearing the request and whatever was sent for it. */
+  async restoreBadge(id: string) {
+    const profile = await this.prisma.agentProfile.findUnique({ where: { id }, select: { id: true, badgeRemovedAt: true } });
+    if (!profile) throw new NotFoundException('Agent not found');
+    if (!profile.badgeRemovedAt) return this.prisma.agentProfile.findUnique({ where: { id } });
+    const updated = await this.prisma.agentProfile.update({
+      where: { id },
+      data: {
+        badgeRemovedAt: null, badgeRemovedBy: null, badgeRemovedReason: null,
+        badgeRequirements: [], badgeSubmission: Prisma.DbNull, badgeSubmittedAt: null,
+      },
+    });
+    try {
+      await this.events.agentBadgeRestored(updated.userId, updated.displayName);
+    } catch (err) {
+      this.logger.error(`Could not notify agent of badge restore: ${(err as Error).message}`);
+    }
+    return updated;
+  }
+
+  /**
+   * The agent answers a badge request with links, documents and a note. It
+   * does not change their listing or KYC status: an admin reads it and
+   * restores the badge, or asks again.
+   */
+  async submitBadgeEvidence(
+    userId: string,
+    dto: { note?: string; links?: string[]; documents?: { url: string; label?: string }[] },
+  ) {
+    const profile = await this.prisma.agentProfile.findUnique({
+      where: { userId }, select: { id: true, displayName: true, badgeRemovedAt: true },
+    });
+    if (!profile) throw new NotFoundException('Agent profile not found');
+    if (!profile.badgeRemovedAt) throw new BadRequestException('Your badge is active; nothing is needed');
+    const links = (dto.links ?? []).map((l) => l.trim()).filter(Boolean).slice(0, 10);
+    const documents = (dto.documents ?? []).filter((d) => d?.url?.trim()).slice(0, 10)
+      .map((d) => ({ url: d.url.trim(), label: d.label?.trim() || 'Document' }));
+    const note = dto.note?.trim().slice(0, 2000) || '';
+    if (!links.length && !documents.length && !note) {
+      throw new BadRequestException('Add a link, a document or a note');
+    }
+    const updated = await this.prisma.agentProfile.update({
+      where: { userId },
+      data: { badgeSubmission: { note, links, documents }, badgeSubmittedAt: new Date() },
+    });
+    try {
+      await this.events.agentBadgeEvidence(profile.id, profile.displayName);
+    } catch (err) {
+      this.logger.error(`Could not notify admins of badge evidence: ${(err as Error).message}`);
+    }
     return updated;
   }
 

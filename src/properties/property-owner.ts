@@ -18,7 +18,11 @@ export const OWNER_INCLUDE = {
  * loaded with something else: that something is often sent to other people.
  */
 export const PRIVATE_DEVELOPER = { kybDocuments: true, kybReviewedBy: true, onboarding: true } as const;
-export const PRIVATE_AGENT = { kybDocuments: true, kybReviewedBy: true, kybRejectionReason: true, registrationNumber: true } as const;
+export const PRIVATE_AGENT = {
+  kybDocuments: true, kybReviewedBy: true, kybRejectionReason: true, registrationNumber: true,
+  // Why a badge was taken away is between e-resi and the agent; the public only sees that it is gone.
+  badgeRemovedBy: true, badgeRemovedReason: true, badgeRequirements: true, badgeSubmission: true, badgeSubmittedAt: true,
+} as const;
 
 /** A development's own working papers: for whoever manages it, never the public. */
 export const PRIVATE_PROPERTY = { submissionData: true, mandateDocUrl: true, reviewNotes: true, reviewedById: true } as const;

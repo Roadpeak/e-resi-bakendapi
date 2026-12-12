@@ -529,6 +529,18 @@ model AgentProfile {
   kybReviewedBy      String?
   kybRejectionReason String?
 
+  /// The blue verified badge, separate from being listed. An admin can take it
+  /// away while the agent stays in the directory, saying why and what is
+  /// needed to get it back. Null means the badge shows (once KYC is approved).
+  badgeRemovedAt     DateTime?
+  badgeRemovedBy     String?
+  badgeRemovedReason String?
+  /// What the agent must provide: LICENCE, LINK, DOCUMENT, OTHER.
+  badgeRequirements  String[]  @default([])
+  /// What the agent sent back: { note, links: string[], documents: [{ url, label }] }.
+  badgeSubmission    Json?
+  badgeSubmittedAt   DateTime?
+
   /// Public contact. Separate from User.phone, which is the private login
   /// contact for the account owner.
   phone         String?

@@ -302,6 +302,45 @@ export class PlatformEventsService {
   }
 
   /**
+   * The verified badge was taken away. Says what is needed in plain words and
+   * that the profile stays listed, so the agent fixes it rather than panics.
+   */
+  async agentBadgeRemoved(userId: string, displayName: string, reason: string, needs: string[]) {
+    const words: Record<string, string> = { LICENCE: 'your practising licence', LINK: 'a working link (website or social page)', DOCUMENT: 'a supporting document', OTHER: 'the details below' };
+    const list = needs.map((n) => words[n] ?? n.toLowerCase());
+    await this.toUser(
+      userId,
+      'GENERAL',
+      'Your verified badge is paused',
+      `We have paused the blue verified badge on ${displayName}. You are still listed and can keep working. `
+        + (list.length ? `To get it back, please send ${list.join(', ')}. ` : '')
+        + `Reason: ${reason}`,
+      { cta: { label: 'Send what is needed', path: '/agent/profile#badge' } },
+    );
+  }
+
+  /** The badge is back. */
+  async agentBadgeRestored(userId: string, displayName: string) {
+    await this.toUser(
+      userId,
+      'GENERAL',
+      'Your verified badge is back',
+      `Thanks for the details. ${displayName} shows the blue verified badge again across e-resi.`,
+      { cta: { label: 'View my profile', path: '/agent/profile' } },
+    );
+  }
+
+  /** An agent answered a badge request: someone needs to look. */
+  async agentBadgeEvidence(agentId: string, displayName: string) {
+    await this.toAdmins(
+      'Badge evidence to review',
+      `${displayName} sent the details requested to restore their verified badge.`,
+      { label: 'Review', path: `/admin/agents/${agentId}` },
+      { id: agentId, type: 'AGENT' },
+    );
+  }
+
+  /**
    * A listing fee could not be collected. Names the deadline, because the
    * consequence is losing directory visibility and the agent can still avoid
    * it.

@@ -19,6 +19,7 @@ const PARTNERSHIP_INCLUDE = {
     select: {
       id: true, displayName: true, kind: true, logoUrl: true, photoUrl: true,
       ratingAverage: true, ratingCount: true, specialties: true, userId: true,
+      kybStatus: true, badgeRemovedAt: true,
     },
   },
 } as const;
@@ -384,7 +385,7 @@ export class PartnershipsService {
         agent: {
           select: {
             id: true, displayName: true, kind: true, logoUrl: true, photoUrl: true,
-            ratingAverage: true, ratingCount: true,
+            ratingAverage: true, ratingCount: true, badgeRemovedAt: true,
           },
         },
       },

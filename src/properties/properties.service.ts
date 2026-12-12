@@ -297,7 +297,7 @@ export class PropertiesService {
 
     const include = {
       developer: { select: { id: true, companyName: true, logoUrl: true } },
-      listedByAgent: { select: { id: true, kind: true, displayName: true, logoUrl: true, photoUrl: true } },
+      listedByAgent: { select: { id: true, kind: true, displayName: true, logoUrl: true, photoUrl: true, kybStatus: true, badgeRemovedAt: true } },
       managed: { select: PUBLIC_MANAGED_SELECT },
       // What sizes there are: the home types, or else one of each size among the units.
       unitTypes: { select: { bedrooms: true, bathrooms: true, sqm: true } },
@@ -386,7 +386,7 @@ export class PropertiesService {
         listedByAgent: {
           select: {
             id: true, kind: true, displayName: true, logoUrl: true, photoUrl: true,
-            phone: true, whatsapp: true, email: true, kybStatus: true, userId: true,
+            phone: true, whatsapp: true, email: true, kybStatus: true, userId: true, badgeRemovedAt: true,
           },
         },
         units: { orderBy: { price: 'asc' } },

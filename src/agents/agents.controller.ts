@@ -96,6 +96,17 @@ export class AgentsController {
 
   // ─── Admin: verification queue ────────────────────────────────────────────
 
+  @Post('me/badge-evidence')
+  @Roles(UserRole.AGENT)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Agent: send the links, documents or note asked for to restore the verified badge' })
+  badgeEvidence(
+    @CurrentUser() user: { id: string },
+    @Body() body: { note?: string; links?: string[]; documents?: { url: string; label?: string }[] },
+  ) {
+    return this.agents.submitBadgeEvidence(user.id, body);
+  }
+
   @Get('admin/queue')
   @Roles(UserRole.ADMIN)
   @ApiBearerAuth()
@@ -137,6 +148,20 @@ export class AgentsController {
       body.status === 'APPROVED' ? KybStatus.APPROVED : KybStatus.REJECTED,
       body.rejectionReason,
     );
+  }
+
+  @Patch('admin/:id/badge')
+  @Roles(UserRole.ADMIN)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Admin: remove (with a reason and what is needed) or restore the verified badge; the agent stays listed' })
+  setBadge(
+    @Param('id') id: string,
+    @CurrentUser() admin: { id: string },
+    @Body() body: { verified: boolean; reason?: string; requirements?: string[] },
+  ) {
+    return body.verified
+      ? this.agents.restoreBadge(id)
+      : this.agents.removeBadge(id, admin.id, body.reason ?? '', body.requirements ?? []);
   }
 
   @Patch('admin/:id/listing')

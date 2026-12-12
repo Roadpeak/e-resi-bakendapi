@@ -338,7 +338,7 @@ export class AdvisorTools {
       },
       select: {
         id: true, displayName: true, kind: true, photoUrl: true, logoUrl: true, bio: true, yearsExperience: true, specialties: true, serviceAreas: true,
-        ratingAverage: true, ratingCount: true, dealsCompleted: true,
+        ratingAverage: true, ratingCount: true, dealsCompleted: true, badgeRemovedAt: true,
         _count: { select: { ownedListings: { where: LIVE_SALE }, listedRentListings: { where: LIVE_RENT }, managedRentListings: { where: LIVE_RENT } } },
       },
       take: 200,
@@ -356,17 +356,17 @@ export class AdvisorTools {
       .slice(0, q.limit ?? 4);
     return {
       cards: scored.map(({ a, live }) => ({
-        ref: `agent:${a.id}`, kind: 'agent' as const, title: a.displayName, verified: true,
+        ref: `agent:${a.id}`, kind: 'agent' as const, title: a.displayName, verified: !a.badgeRemovedAt,
         subtitle: [a.serviceAreas.slice(0, 3).join(', '), a.yearsExperience ? `${a.yearsExperience} yrs` : null].filter(Boolean).join(' · ') || null,
         price: live ? `${live} live listing${live === 1 ? '' : 's'}` : null, image: a.photoUrl ?? a.logoUrl, url: `${this.app}/agents/${a.id}`,
       })),
       content: JSON.stringify({
-        note: 'Only agents verified by e-resi are listed. Contact details are on their profile page.',
+        note: 'Every agent here passed e-resi’s identity checks. verified_badge false means e-resi has asked them for more proof (a licence, link or document) and the blue badge is off until they provide it. Contact details are on their profile page.',
         agents: scored.map(({ a, live }) => ({
           ref: `agent:${a.id}`, name: a.displayName, type: a.kind === 'COMPANY' ? 'agency' : 'individual agent',
           areas: a.serviceAreas.slice(0, 8), specialties: a.specialties.map((s) => s.toLowerCase().replace(/_/g, ' ')),
           years_experience: a.yearsExperience, rating: a.ratingCount ? `${a.ratingAverage.toFixed(1)} from ${a.ratingCount} reviews` : 'no reviews yet',
-          live_listings: live, deals_completed: a.dealsCompleted || undefined, bio: short(a.bio, 240),
+          live_listings: live, deals_completed: a.dealsCompleted || undefined, bio: short(a.bio, 240), verified_badge: !a.badgeRemovedAt,
         })),
       }),
     };
