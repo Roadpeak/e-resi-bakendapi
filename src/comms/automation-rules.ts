@@ -442,28 +442,37 @@ export const RULES: Rule[] = [
     },
   },
   {
-    key: 'pro-reels', name: 'Post a reel', group: 'PRO', priority: 7, roles: PRO,
-    when: 'They have live listings but have never posted a reel.',
-    variables: [V('top', 'one of their listings')],
+    key: 'pro-reels-listing', name: 'A reel for a listing', group: 'PRO', priority: 7, roles: PRO,
+    when: 'They have a live listing with no reel linked to it (whether or not they have posted reels before).',
+    variables: [V('top', 'a listing with no reel'), V('others', 'how many more listings have no reel, in a sentence')],
     defaults: {
-      subject: 'Show people around {{top}} in 45 seconds',
-      preheader: 'Reels show up in the e-resi feed where people browse.',
-      heading: 'Let people walk through {{top}}',
-      body: 'Hi {{firstName}},\n\nA reel is a short video of a home: a walk from the door to the balcony, the view, the kitchen. Reels play in the e-resi feed, where people scroll through homes, and they link straight to your listing.\n\nYou can film one on your phone today.',
-      ctaLabel: 'Post a reel', cooldownDays: 21, maxPerPerson: 3,
+      subject: 'Post a reel of {{top}} so buyers find it',
+      preheader: 'Film it on your phone, link {{top}} to it, and it shows in the feed buyers scroll.',
+      heading: '{{top}} needs a reel',
+      body: 'Hi {{firstName}},\n\n**{{top}}** doesn’t have a reel yet. Reels are short videos of a home, and they play in the e-resi feed where buyers and tenants scroll through homes every day.\n\nFilm 30 to 45 seconds on your phone: the entrance, the living room, the view, the kitchen. When you post it, **choose {{top}} as the home it shows**. Then everyone who watches can tap straight through to the listing, and the reel brings it in front of people browsing who would never have searched for it.{{others}}',
+      ctaLabel: 'Post a reel', cooldownDays: 14, maxPerPerson: 4,
     },
-    sample: { vars: { top: 'Riverside Gardens' }, cta: '/agent/reels', summary: 'No reels yet' },
+    sample: { vars: { top: 'Riverside Gardens', others: ' 3 more of your listings have no reel yet either.' }, cta: '/agent/reels?new=1', summary: 'Riverside Gardens has no reel' },
     async candidates(ctx) {
-      const owners = await ownersOf(ctx, { status: { in: [...LIVE_SALE] } }, { status: { in: [...LIVE_RENT] } });
-      return ids(ctx, { id: { in: owners }, ...people(PRO, true), reels: { none: {} }, lastSeenAt: { gte: ago(ctx, 90) } });
+      const owners = await ownersOf(ctx, { status: { in: [...LIVE_SALE] }, reels: { none: { status: 'PUBLISHED' } } }, { status: { in: [...LIVE_RENT] }, reels: { none: { status: 'PUBLISHED' } } });
+      return ids(ctx, { id: { in: owners }, ...people(PRO, true), lastSeenAt: { gte: ago(ctx, 90) } });
     },
     async facts(ctx, who) {
       const l = await listingsOf(ctx, who);
       if (!count(l)) return null;
-      const reels = await ctx.prisma.reel.count({ where: { OR: [{ ownerUserId: who.id }, ...(who.agentProfile ? [{ agentId: who.agentProfile.id }] : []), ...(who.developerProfile ? [{ developerId: who.developerProfile.id }] : [])] } });
-      if (reels) return null;
-      const top = [...l.sale, ...l.rent].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];
-      return { vars: { top: clean(top.name) }, cta: `${ctx.app}${portal(who)}/reels`, summary: 'No reels yet' };
+      const [saleReels, rentReels] = await Promise.all([
+        ctx.prisma.reel.findMany({ where: { status: 'PUBLISHED', propertyId: { in: l.sale.map((p) => p.id) } }, select: { propertyId: true } }),
+        ctx.prisma.reel.findMany({ where: { status: 'PUBLISHED', rentListingId: { in: l.rent.map((r) => r.id) } }, select: { rentListingId: true } }),
+      ]);
+      const has = new Set([...saleReels.map((r) => r.propertyId), ...rentReels.map((r) => r.rentListingId)]);
+      // The newest listing without one first: it is the one most worth showing off.
+      const bare = [...l.sale, ...l.rent].filter((x) => !has.has(x.id)).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      if (!bare.length) return null;
+      const more = bare.length - 1;
+      return {
+        vars: { top: clean(bare[0].name), others: more ? ` ${plural(more, 'more of your listings has', 'more of your listings have')} no reel yet either.` : '' },
+        cta: `${ctx.app}${portal(who)}/reels?new=1`, summary: `${clean(bare[0].name)} has no reel${more ? ` (+${more} more)` : ''}`,
+      };
     },
   },
   {
