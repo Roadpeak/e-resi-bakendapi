@@ -433,6 +433,9 @@ model DeveloperProfile {
   establishedYear       Int?
   completedProjects     Int              @default(0)
   website               String?
+  /// Their own website on e-resi (e-resi.com/by/<company>): which design, and a line under the name.
+  siteTemplate          String?
+  siteTagline           String?
   kybStatus             KybStatus        @default(NOT_SUBMITTED)
   kybDocuments          Json?
   kybReviewedAt         DateTime?

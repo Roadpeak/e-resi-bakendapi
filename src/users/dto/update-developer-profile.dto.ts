@@ -1,8 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import {
-  IsEmail, IsInt, IsObject, IsOptional, IsString, IsUrl, Matches, MaxLength, Min,
-  ValidateNested,
-} from 'class-validator';
+import { IsEmail, IsIn, IsInt, IsObject, IsOptional, IsString, IsUrl, Matches, MaxLength, Min, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 
 /** Every key optional — the profile page renders only whichever are present. */
@@ -63,6 +60,19 @@ export class UpdateDeveloperProfileDto {
   @IsOptional()
   @IsUrl()
   website?: string;
+
+  /** Design of their e-resi website: ATELIER, HORIZON or GALLERY. */
+  @ApiPropertyOptional({ example: 'HORIZON' })
+  @IsOptional()
+  @IsIn(['ATELIER', 'HORIZON', 'GALLERY'])
+  siteTemplate?: string;
+
+  /** One line under their name on their website. */
+  @ApiPropertyOptional({ example: 'Homes built to last, in the heart of Nairobi.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(140)
+  siteTagline?: string;
 
   @ApiPropertyOptional({ example: 'https://cdn.e-resi.co.ke/logos/acme.png' })
   @IsOptional()

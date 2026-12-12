@@ -188,6 +188,8 @@ export class UsersService {
         ...(dto.whatsapp !== undefined && { whatsapp: dto.whatsapp }),
         ...(dto.location !== undefined && { location: dto.location }),
         ...(dto.socials !== undefined && { socials: dto.socials as object }),
+        ...(dto.siteTemplate !== undefined && { siteTemplate: dto.siteTemplate }),
+        ...(dto.siteTagline !== undefined && { siteTagline: dto.siteTagline.trim() || null }),
       },
     });
   }
@@ -338,6 +340,68 @@ export class UsersService {
     await this.prisma.developerProfile.update({ where: { userId }, data: { badgeSubmission: { note, links, documents }, badgeSubmittedAt: new Date() } });
     await this.events.developerBadgeEvidence(profile.id, profile.companyName).catch(() => undefined);
     return this.getDeveloperProfileByUserId(userId);
+  }
+
+  /**
+   * A developer's own website, e-resi.com/by/<company>: only their company,
+   * their live developments and rentals, their reels and the agents they work
+   * with. Nothing from anyone else, so they can send it to clients freely.
+   * Only checked accounts have one.
+   */
+  async getDeveloperSite(key: string) {
+    const k = key.toLowerCase();
+    const accounts = await this.prisma.developerProfile.findMany({
+      where: { kybStatus: 'APPROVED', user: { isActive: true } },
+      select: { id: true, companyName: true },
+    });
+    const hit = accounts.find((a) => a.id === key || companyKey(a.companyName) === k);
+    if (!hit) throw new NotFoundException('Developer not found');
+    const d = await this.prisma.developerProfile.findUnique({
+      where: { id: hit.id },
+      select: {
+        id: true, companyName: true, logoUrl: true, description: true, website: true, phone: true, whatsapp: true, email: true,
+        location: true, socials: true, establishedYear: true, completedProjects: true, badgeRemovedAt: true, siteTemplate: true, siteTagline: true,
+      },
+    });
+    if (!d) throw new NotFoundException('Developer not found');
+    const [sale, rent, reels, partners] = await Promise.all([
+      this.prisma.property.findMany({
+        where: { developerId: d.id, status: { in: ['ACTIVE', 'OFF_PLAN', 'SOLD_OUT'] } },
+        orderBy: [{ isFeatured: 'desc' }, { createdAt: 'desc' }],
+        select: {
+          slug: true, name: true, heroImageUrl: true, heroVideoUrl: true, city: true, neighborhood: true, priceFrom: true, priceTo: true, currency: true,
+          status: true, completionDate: true, category: true, has3DTour: true, hasVRTour: true, hasCinematicTour: true, tagline: true,
+          unitTypes: { select: { bedrooms: true } },
+        },
+        take: 60,
+      }),
+      this.prisma.rentListing.findMany({
+        where: { developerId: d.id, listedByAgentId: null, status: { in: ['AVAILABLE', 'PARTIALLY_AVAILABLE'] } },
+        orderBy: { createdAt: 'desc' },
+        select: { slug: true, name: true, heroImageUrl: true, neighborhood: true, city: true, priceFrom: true, currency: true, rentUnits: { select: { bedrooms: true } } },
+        take: 30,
+      }),
+      this.prisma.reel.findMany({
+        where: { developerId: d.id, status: 'PUBLISHED' },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, videoUrl: true, thumbnailUrl: true, caption: true },
+        take: 12,
+      }),
+      this.prisma.agentPartnership.findMany({
+        where: { developerId: d.id, status: 'ACTIVE', agent: { kybStatus: 'APPROVED', isListed: true } },
+        select: { agent: { select: { id: true, displayName: true, logoUrl: true, photoUrl: true, kind: true, badgeRemovedAt: true } } },
+        take: 24,
+      }),
+    ]);
+    const beds = (b: { bedrooms: number }[]) => { const n = b.map((x) => x.bedrooms).filter((x) => x > 0); return n.length ? [Math.min(...n), Math.max(...n)] : null; };
+    const { badgeRemovedAt, ...developer } = d;
+    return {
+      developer: { ...developer, key: companyKey(d.companyName) ?? d.id, verified: !badgeRemovedAt, siteTemplate: d.siteTemplate ?? 'ATELIER' },
+      sale: sale.map(({ unitTypes, ...p }) => ({ ...p, beds: beds(unitTypes) })),
+      rent: rent.map(({ rentUnits, ...r }) => ({ ...r, beds: beds(rentUnits) })),
+      reels,
+      partners: partners.map((p) => ({ ...p.agent, verified: !p.agent.badgeRemovedAt })),
+    };
   }
 
   /** Public directory: every developer with something live. */

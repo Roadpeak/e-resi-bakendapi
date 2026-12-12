@@ -134,6 +134,13 @@ export class UsersController {
   }
 
   @Public()
+  @Get('developers/site/:key')
+  @ApiOperation({ summary: 'Public: a developer’s own website: their company, live developments, rentals, reels and partner agents' })
+  developerSite(@Param('key') key: string) {
+    return this.usersService.getDeveloperSite(key);
+  }
+
+  @Public()
   @Get('developers/id/:profileId')
   @ApiOperation({
     summary: 'Public: developer page by profile id, or by company name for listings e-resi runs',
