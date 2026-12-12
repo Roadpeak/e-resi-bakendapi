@@ -667,9 +667,11 @@ model AgentPartnership {
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
-  assignments PropertyAssignment[]
-  documents   PartnershipDocument[]
-  deals       Deal[]
+  assignments  PropertyAssignment[]
+  documents    PartnershipDocument[]
+  deals        Deal[]
+  /// The developer and agent's chat about this partnership, once either opens it.
+  conversation Conversation?
 
   /// One partnership per pair — re-requesting reuses the row rather than
   /// stacking duplicates that would each need answering.
@@ -2235,19 +2237,23 @@ model ProductionTier {
 /// started it, `counterparty` was contacted. Roles live on the User, not in
 /// these column names, so a new participant type needs no schema change.
 model Conversation {
-  id             String        @id @default(cuid())
+  id             String            @id @default(cuid())
   initiatorId    String
-  initiator      User          @relation("ConversationInitiator", fields: [initiatorId], references: [id], onDelete: Cascade)
+  initiator      User              @relation("ConversationInitiator", fields: [initiatorId], references: [id], onDelete: Cascade)
   counterpartyId String
-  counterparty   User          @relation("ConversationCounterparty", fields: [counterpartyId], references: [id], onDelete: Cascade)
+  counterparty   User              @relation("ConversationCounterparty", fields: [counterpartyId], references: [id], onDelete: Cascade)
   propertyId     String?
-  property       Property?     @relation(fields: [propertyId], references: [id], onDelete: SetNull)
+  property       Property?         @relation(fields: [propertyId], references: [id], onDelete: SetNull)
   rentListingId  String?
-  rentListing    RentListing?  @relation(fields: [rentListingId], references: [id], onDelete: SetNull)
+  rentListing    RentListing?      @relation(fields: [rentListingId], references: [id], onDelete: SetNull)
   /// Set when the conversation is about an agent rather than a listing, so an
   /// enquiry to an agent has context the way a property enquiry does.
   agentId        String?
-  agent          AgentProfile? @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  agent          AgentProfile?     @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  /// Set on the one thread between a developer and an agent about their
+  /// partnership (terms, assignments, progress), opened from the partnership page.
+  partnershipId  String?           @unique
+  partnership    AgentPartnership? @relation(fields: [partnershipId], references: [id], onDelete: SetNull)
   subject        String?
   /// Set when the business side of this thread captured the other party as a
   /// lead — a Deal for an agent, an Inquiry for a developer. Plain ids rather
@@ -2256,8 +2262,8 @@ model Conversation {
   /// another pair of relations would not be.
   leadDealId     String?
   leadInquiryId  String?
-  lastMessageAt  DateTime      @default(now())
-  createdAt      DateTime      @default(now())
+  lastMessageAt  DateTime          @default(now())
+  createdAt      DateTime          @default(now())
 
   messages  ChatMessage[]
   /// Inquiries that were converted into this thread.
@@ -3233,7 +3239,7 @@ model ManagedListing {
   /// Team only.
   notes       String?
   /// Show the phone and WhatsApp on the public listing.
-  showContact Boolean @default(true)
+  showContact Boolean          @default(true)
 
   emailsEnabled  Boolean   @default(true)
   /// The owner opted out from an email; nothing more is sent.
@@ -3247,14 +3253,14 @@ model ManagedListing {
   openedAt  DateTime?
   openCount Int       @default(0)
 
-  createdById     String?
-  createdBy       User?             @relation("ManagedListingCreator", fields: [createdById], references: [id], onDelete: SetNull)
-  transferredAt   DateTime?
-  transferredToId String?
-  transferredTo   DeveloperProfile? @relation(fields: [transferredToId], references: [id], onDelete: SetNull)
+  createdById          String?
+  createdBy            User?             @relation("ManagedListingCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  transferredAt        DateTime?
+  transferredToId      String?
+  transferredTo        DeveloperProfile? @relation(fields: [transferredToId], references: [id], onDelete: SetNull)
   /// Set instead of transferredToId when an agency or agent took it over.
   transferredToAgentId String?
-  transferredToAgent   AgentProfile? @relation("ManagedTransferredToAgent", fields: [transferredToAgentId], references: [id], onDelete: SetNull)
+  transferredToAgent   AgentProfile?     @relation("ManagedTransferredToAgent", fields: [transferredToAgentId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -3541,18 +3547,18 @@ model AdvisorAnswer {
 /// launch (install) and a daily open. `installId` is a random id the app makes
 /// on first launch; nothing personal is kept.
 model AppEvent {
-  id         String   @id @default(cuid())
-  platform   String
+  id        String   @id @default(cuid())
+  platform  String
   /// DOWNLOAD | INSTALL | OPEN
-  kind       String
-  installId  String?
+  kind      String
+  installId String?
   /// The account signed in on the phone when it was opened, if any.
-  userId     String?
-  version    String?
-  build      Int?
+  userId    String?
+  version   String?
+  build     Int?
   /// Calendar day (Nairobi) an OPEN counts for, so a phone counts once a day.
-  day        String?
-  createdAt  DateTime @default(now())
+  day       String?
+  createdAt DateTime @default(now())
 
   @@unique([installId, kind, day])
   @@index([kind, createdAt])

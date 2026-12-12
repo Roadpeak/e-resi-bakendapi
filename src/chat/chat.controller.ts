@@ -21,6 +21,11 @@ class StartConversationDto {
   @IsOptional()
   @IsString()
   agentId?: string;
+
+  /** The developer and agent's chat about their partnership — either side may open it. */
+  @IsOptional()
+  @IsString()
+  partnershipId?: string;
 }
 
 class SendMessageDto {

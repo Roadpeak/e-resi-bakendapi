@@ -31,10 +31,11 @@ export class ChatService {
    */
   async startConversation(
     userId: string,
-    opts: { propertySlug?: string; rentListingSlug?: string; agentId?: string },
+    opts: { propertySlug?: string; rentListingSlug?: string; agentId?: string; partnershipId?: string },
   ) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found');
+    if (opts.partnershipId) return this.partnershipConversation(userId, opts.partnershipId);
 
     let counterpartyId: string | null = null;
     let propertyId: string | null = null;
@@ -188,6 +189,44 @@ export class ChatService {
     return this.getConversation(userId, conversation.id);
   }
 
+  /**
+   * The one thread between a developer and an agent about their partnership.
+   *
+   * Only the two sides may open it, and only while the partnership is active:
+   * a pending request is answered on the partners page, and an ended one has
+   * nothing left to discuss here. Once open, the thread stays readable even
+   * if the partnership later ends.
+   */
+  private async partnershipConversation(userId: string, partnershipId: string) {
+    const p = await this.prisma.agentPartnership.findUnique({
+      where: { id: partnershipId },
+      select: {
+        id: true, status: true,
+        developer: { select: { userId: true, companyName: true } },
+        agent: { select: { userId: true, displayName: true } },
+        conversation: { select: { id: true } },
+      },
+    });
+    // 404 for outsiders, as on the partnership itself.
+    if (!p || (p.developer.userId !== userId && p.agent.userId !== userId)) {
+      throw new NotFoundException('Partnership not found');
+    }
+    if (p.conversation) return this.getConversation(userId, p.conversation.id);
+    if (p.status !== 'ACTIVE') {
+      throw new BadRequestException('Chat opens once the partnership is active');
+    }
+    const counterpartyId = p.developer.userId === userId ? p.agent.userId : p.developer.userId;
+    const conversation = await this.prisma.conversation.create({
+      data: {
+        initiatorId: userId,
+        counterpartyId,
+        partnershipId: p.id,
+        subject: `Partnership · ${p.developer.companyName} & ${p.agent.displayName}`,
+      },
+    });
+    return this.getConversation(userId, conversation.id);
+  }
+
   /** The listing's owner, or the e-resi team for one it runs itself. */
   private async ownerOrDesk(owner: string | null, target: { propertyId?: string; rentListingId?: string }): Promise<string> {
     const id = owner ?? (await managedDeskUserId(this.prisma, target));
@@ -230,6 +269,7 @@ export class ChatService {
         propertyId: c.propertyId,
         rentListingId: c.rentListingId,
         agentId: c.agentId,
+        partnershipId: c.partnershipId,
         initiator: c.initiator,
         counterparty: c.counterparty,
         // The inbox always wants "who am I talking to", which used to mean
