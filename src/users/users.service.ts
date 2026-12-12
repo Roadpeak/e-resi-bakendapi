@@ -308,17 +308,36 @@ export class UsersService {
   async getPublicDeveloperProfile(id: string) {
     const all = await publicDevelopers(this.prisma);
     const listed = all.find((d) => d.id === id);
-    const profileId = listed && !listed.verified ? null
+    const profileId = listed && !listed.account ? null
       // Their page's address from before they joined still finds them.
-      : listed?.id ?? all.find((d) => d.verified && companyKey(d.companyName) === id)?.id ?? id;
+      : listed?.id ?? all.find((d) => d.account && companyKey(d.companyName) === id)?.id ?? id;
     const profile = profileId && await this.prisma.developerProfile.findUnique({ where: { id: profileId }, omit: UsersService.PRIVATE_PROFILE_FIELDS });
     if (profile) {
       // Rejected or not yet checked: not something a buyer should be sent to.
       if (profile.kybStatus !== 'APPROVED') throw new NotFoundException('Developer not found');
-      return { ...profile, verified: true, properties: all.find((d) => d.id === profile.id)?.properties ?? [] };
+      // Why a badge was paused is between e-resi and the developer.
+      const { badgeRemovedBy: _b, badgeRemovedReason: _r, badgeRequirements: _q, badgeSubmission: _s, badgeSubmittedAt: _t, ...open } = profile;
+      return { ...open, account: true, verified: !profile.badgeRemovedAt, properties: all.find((d) => d.id === profile.id)?.properties ?? [] };
     }
     if (!listed) throw new NotFoundException('Developer not found');
     return { ...listed, email: null, socials: null };
+  }
+
+  /** The developer answers a badge request. Changes nothing until an admin restores the badge. */
+  async submitBadgeEvidence(
+    userId: string,
+    dto: { note?: string; links?: string[]; documents?: { url: string; label?: string }[] },
+  ) {
+    const profile = await this.prisma.developerProfile.findUnique({ where: { userId }, select: { id: true, companyName: true, badgeRemovedAt: true } });
+    if (!profile) throw new NotFoundException('Developer profile not found');
+    if (!profile.badgeRemovedAt) throw new BadRequestException('Your badge is active; nothing is needed');
+    const links = (dto.links ?? []).map((l) => l.trim()).filter(Boolean).slice(0, 10);
+    const documents = (dto.documents ?? []).filter((d) => d?.url?.trim()).slice(0, 10).map((d) => ({ url: d.url.trim(), label: d.label?.trim() || 'Document' }));
+    const note = dto.note?.trim().slice(0, 2000) || '';
+    if (!links.length && !documents.length && !note) throw new BadRequestException('Add a link, a document or a note');
+    await this.prisma.developerProfile.update({ where: { userId }, data: { badgeSubmission: { note, links, documents }, badgeSubmittedAt: new Date() } });
+    await this.events.developerBadgeEvidence(profile.id, profile.companyName).catch(() => undefined);
+    return this.getDeveloperProfileByUserId(userId);
   }
 
   /** Public directory: every developer with something live. */
@@ -329,7 +348,7 @@ export class UsersService {
     const limit = pagination.limit ?? 20;
     const page = all.slice(pagination.skip, pagination.skip + limit);
     const reels = new Map((await this.prisma.reel.groupBy({
-      by: ['developerId'], where: { status: 'PUBLISHED', developerId: { in: page.filter((d) => d.verified).map((d) => d.id) } }, _count: true,
+      by: ['developerId'], where: { status: 'PUBLISHED', developerId: { in: page.filter((d) => d.account).map((d) => d.id) } }, _count: true,
     })).map((r) => [r.developerId, r._count]));
     return {
       data: page.map(({ properties, ...d }) => ({

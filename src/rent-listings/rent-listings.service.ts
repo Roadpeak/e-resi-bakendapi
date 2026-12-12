@@ -228,11 +228,11 @@ export class RentListingsService {
         take: pagination.limit,
         orderBy: [{ isFeatured: 'desc' }, { createdAt: 'desc' }],
         include: {
-          developer: { select: { id: true, companyName: true, logoUrl: true, phone: true, whatsapp: true } },
+          developer: { select: { id: true, companyName: true, logoUrl: true, phone: true, whatsapp: true, kybStatus: true, badgeRemovedAt: true } },
           managed: { select: PUBLIC_MANAGED_SELECT },
           listedByAgent: { select: { displayName: true, photoUrl: true } },
           // Call / WhatsApp buttons on the browse cards reach whoever runs the letting.
-          managingAgent: { select: { id: true, displayName: true, photoUrl: true, logoUrl: true, phone: true, whatsapp: true } },
+          managingAgent: { select: { id: true, displayName: true, photoUrl: true, logoUrl: true, phone: true, whatsapp: true, kybStatus: true, badgeRemovedAt: true } },
           rentUnits: { select: { label: true, pricePerMonth: true, available: true, total: true, bedrooms: true, bathrooms: true, sqm: true, furnishing: true } },
           media: {
             orderBy: { order: 'asc' },
@@ -268,7 +268,7 @@ export class RentListingsService {
         managed: { select: PUBLIC_MANAGED_SELECT },
         listedByAgent: { select: { id: true, displayName: true, photoUrl: true, phone: true } },
         // Who a tenant deals with when an agent runs the letting.
-        managingAgent: { select: { id: true, displayName: true, photoUrl: true, logoUrl: true, phone: true, whatsapp: true } },
+        managingAgent: { select: { id: true, displayName: true, photoUrl: true, logoUrl: true, phone: true, whatsapp: true, kybStatus: true, badgeRemovedAt: true } },
         property: {
           select: {
             id: true, slug: true, name: true, heroImageUrl: true,

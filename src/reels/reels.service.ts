@@ -26,7 +26,7 @@ type Viewer = { userId?: string | null; visitorId?: string | null };
 
 const OWNER_SELECT = {
   agent: { select: { id: true, displayName: true, photoUrl: true, logoUrl: true, kind: true, kybStatus: true, badgeRemovedAt: true } },
-  developer: { select: { id: true, companyName: true, logoUrl: true, kybStatus: true } },
+  developer: { select: { id: true, companyName: true, logoUrl: true, kybStatus: true, badgeRemovedAt: true } },
   property: { select: { id: true, slug: true, name: true, priceFrom: true, currency: true, heroImageUrl: true } },
   rentListing: { select: { id: true, slug: true, name: true, priceFrom: true, currency: true, heroImageUrl: true } },
 } as const;
@@ -386,7 +386,7 @@ export class ReelsService implements OnModuleInit {
     const owner = r.agent
       ? { kind: 'AGENT' as const, id: r.agent.id, name: r.agent.displayName, imageUrl: r.agent.photoUrl ?? r.agent.logoUrl, href: `/agents/${r.agent.id}`, verified: r.agent.kybStatus === 'APPROVED' && !r.agent.badgeRemovedAt }
       : r.developer
-        ? { kind: 'DEVELOPER' as const, id: r.developer.id, name: r.developer.companyName, imageUrl: r.developer.logoUrl, href: `/developers/${r.developer.id}`, verified: r.developer.kybStatus === 'APPROVED' }
+        ? { kind: 'DEVELOPER' as const, id: r.developer.id, name: r.developer.companyName, imageUrl: r.developer.logoUrl, href: `/developers/${r.developer.id}`, verified: r.developer.kybStatus === 'APPROVED' && !r.developer.badgeRemovedAt }
         : null;
     return {
       id: r.id, videoUrl: deliveryUrl(r.videoUrl), hlsUrl: hlsUrl(deliveryUrl(r.videoUrl)), thumbnailUrl: r.thumbnailUrl, caption: r.caption, durationSec: r.durationSec,

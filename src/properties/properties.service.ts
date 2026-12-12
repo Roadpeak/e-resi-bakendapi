@@ -296,7 +296,7 @@ export class PropertiesService {
         : [{ isFeatured: 'desc' as const }, { createdAt: 'desc' as const }];
 
     const include = {
-      developer: { select: { id: true, companyName: true, logoUrl: true } },
+      developer: { select: { id: true, companyName: true, logoUrl: true, kybStatus: true, badgeRemovedAt: true } },
       listedByAgent: { select: { id: true, kind: true, displayName: true, logoUrl: true, photoUrl: true, kybStatus: true, badgeRemovedAt: true } },
       managed: { select: PUBLIC_MANAGED_SELECT },
       // What sizes there are: the home types, or else one of each size among the units.

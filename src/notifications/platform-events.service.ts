@@ -319,6 +319,32 @@ export class PlatformEventsService {
     );
   }
 
+  /** A developer's verified badge was paused. */
+  async developerBadgeRemoved(userId: string, companyName: string, reason: string, needs: string[]) {
+    const words: Record<string, string> = { LICENCE: 'your licence or registration certificate', LINK: 'a working link (website or social page)', DOCUMENT: 'a supporting document', OTHER: 'the details below' };
+    const list = needs.map((n) => words[n] ?? n.toLowerCase());
+    await this.toUser(
+      userId,
+      'GENERAL',
+      'Your verified badge is paused',
+      `We have paused the blue verified badge on ${companyName}. Your developments stay live. `
+        + (list.length ? `To get it back, please send ${list.join(', ')}. ` : '')
+        + `Reason: ${reason}`,
+      { cta: { label: 'Send what is needed', path: '/dashboard/profile#badge' } },
+    );
+  }
+
+  async developerBadgeRestored(userId: string, companyName: string) {
+    await this.toUser(userId, 'GENERAL', 'Your verified badge is back',
+      `Thanks for the details. ${companyName} shows the blue verified badge again across e-resi.`,
+      { cta: { label: 'View my profile', path: '/dashboard/profile' } });
+  }
+
+  async developerBadgeEvidence(profileId: string, companyName: string) {
+    await this.toAdmins('Badge evidence to review', `${companyName} sent the details requested to restore their verified badge.`,
+      { label: 'Review', path: `/admin/developers/${profileId}` }, { id: profileId, type: 'DEVELOPER' });
+  }
+
   /** The badge is back. */
   async agentBadgeRestored(userId: string, displayName: string) {
     await this.toUser(

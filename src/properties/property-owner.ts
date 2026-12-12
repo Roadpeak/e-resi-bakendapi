@@ -17,7 +17,10 @@ export const OWNER_INCLUDE = {
  * Verification papers and form answers, left out wherever a whole profile is
  * loaded with something else: that something is often sent to other people.
  */
-export const PRIVATE_DEVELOPER = { kybDocuments: true, kybReviewedBy: true, onboarding: true } as const;
+export const PRIVATE_DEVELOPER = {
+  kybDocuments: true, kybReviewedBy: true, onboarding: true,
+  badgeRemovedBy: true, badgeRemovedReason: true, badgeRequirements: true, badgeSubmission: true, badgeSubmittedAt: true,
+} as const;
 export const PRIVATE_AGENT = {
   kybDocuments: true, kybReviewedBy: true, kybRejectionReason: true, registrationNumber: true,
   // Why a badge was taken away is between e-resi and the agent; the public only sees that it is gone.

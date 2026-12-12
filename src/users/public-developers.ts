@@ -20,7 +20,10 @@ export const companyKey = (name: string) => slugify(name).replace(/-+/g, '-').re
 export interface PublicDeveloper {
   id: string;
   companyName: string;
+  /** Shows the blue badge: a checked account whose badge an admin has not paused. */
   verified: boolean;
+  /** Has its own checked account (badge or not), as opposed to listings e-resi runs. */
+  account: boolean;
   logoUrl: string | null;
   description: string | null;
   location: string | null;
@@ -51,7 +54,7 @@ export async function publicDevelopers(prisma: PrismaService): Promise<PublicDev
       developer: {
         select: {
           id: true, companyName: true, logoUrl: true, description: true, location: true, website: true, phone: true, whatsapp: true,
-          establishedYear: true, completedProjects: true, updatedAt: true,
+          establishedYear: true, completedProjects: true, updatedAt: true, badgeRemovedAt: true,
         },
       },
       managed: { select: { ownerName: true, logoUrl: true, about: true, website: true, phone: true, whatsapp: true, showContact: true } },
@@ -68,26 +71,27 @@ export async function publicDevelopers(prisma: PrismaService): Promise<PublicDev
     const has = found.get(id);
     const phone = m?.showContact ? m.phone : null;
     const whatsapp = m?.showContact ? (m.whatsapp ?? m.phone) : null;
-    if (d && !has?.verified) {
-      found.set(id, { ...d, verified: true, properties: [...(has?.properties ?? []), property] });
+    if (d && !has?.account) {
+      const { badgeRemovedAt, ...dev } = d;
+      found.set(id, { ...dev, account: true, verified: !badgeRemovedAt, properties: [...(has?.properties ?? []), property] });
       continue;
     }
     if (!has) {
       found.set(id, {
-        id, companyName: m!.ownerName, verified: false, logoUrl: m!.logoUrl, description: m!.about, location: null, website: m!.website,
+        id, companyName: m!.ownerName, account: false, verified: false, logoUrl: m!.logoUrl, description: m!.about, location: null, website: m!.website,
         phone, whatsapp, establishedYear: null, completedProjects: 0, updatedAt, properties: [property],
       });
       continue;
     }
     has.properties.push(property);
     // What one listing leaves out, another may have.
-    if (!has.verified && m) {
+    if (!has.account && m) {
       has.logoUrl ??= m.logoUrl; has.description ??= m.about; has.website ??= m.website;
       has.phone ??= phone; has.whatsapp ??= whatsapp;
       if (updatedAt > has.updatedAt) has.updatedAt = updatedAt;
     }
   }
-  return [...found.values()].sort((a, b) => b.properties.length - a.properties.length || Number(b.verified) - Number(a.verified) || a.companyName.localeCompare(b.companyName));
+  return [...found.values()].sort((a, b) => b.properties.length - a.properties.length || Number(b.account) - Number(a.account) || a.companyName.localeCompare(b.companyName));
 }
 
 /** Narrows a property list to one company, by the id its public page uses. */

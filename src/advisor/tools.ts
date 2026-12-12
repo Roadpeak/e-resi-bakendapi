@@ -206,7 +206,7 @@ export class AdvisorTools {
         slug: true, name: true, neighborhood: true, city: true, heroImageUrl: true, priceFrom: true, priceTo: true, currency: true, status: true,
         completionDate: true, has3DTour: true, hasVRTour: true, hasCinematicTour: true, tagline: true, developerName: true,
         unitTypes: { select: { name: true, bedrooms: true, priceFrom: true, availableCount: true }, orderBy: { bedrooms: 'asc' } },
-        developer: { select: { companyName: true, kybStatus: true } }, listedByAgent: { select: { displayName: true } },
+        developer: { select: { companyName: true, kybStatus: true, badgeRemovedAt: true } }, listedByAgent: { select: { displayName: true } },
         managed: { select: { ownerName: true } },
       },
     });
@@ -221,7 +221,7 @@ export class AdvisorTools {
           completion: r.completionDate?.toISOString().slice(0, 7) ?? null,
           units: r.unitTypes.map((u) => `${u.name}${u.priceFrom ? ` from ${money(u.priceFrom, r.currency)}` : ''}`).slice(0, 6),
           developer: r.developer?.companyName ?? r.managed?.ownerName ?? r.developerName ?? null,
-          developer_verified: r.developer?.kybStatus === 'APPROVED',
+          developer_verified: r.developer?.kybStatus === 'APPROVED' && !r.developer?.badgeRemovedAt,
           listed_by_agent: r.listedByAgent?.displayName ?? null,
           tours: [r.has3DTour && '3D', r.hasVRTour && 'VR', r.hasCinematicTour && 'video'].filter(Boolean),
         })),
@@ -277,7 +277,7 @@ export class AdvisorTools {
           unitTypes: { select: { name: true, bedrooms: true, bathrooms: true, sqm: true, priceFrom: true, priceTo: true, availableCount: true }, orderBy: { bedrooms: 'asc' } },
           amenities: { select: { name: true, type: true, distance: true }, take: 8 },
           constructionUpdates: { select: { title: true, percentComplete: true, date: true }, orderBy: { date: 'desc' }, take: 2 },
-          developer: { select: { id: true, companyName: true, kybStatus: true } }, listedByAgent: { select: { id: true, displayName: true } },
+          developer: { select: { id: true, companyName: true, kybStatus: true, badgeRemovedAt: true } }, listedByAgent: { select: { id: true, displayName: true } },
           managed: { select: { ownerName: true } }, rentListings: { where: LIVE_RENT, select: { slug: true, name: true, priceFrom: true, currency: true }, take: 3 },
         },
       });
@@ -293,7 +293,7 @@ export class AdvisorTools {
           nearby: p.amenities.map((a) => `${a.name} (${a.type.toLowerCase()}${a.distance ? `, ${a.distance}` : ''})`),
           building_progress: p.constructionUpdates.map((c) => `${c.date.toISOString().slice(0, 10)}: ${c.title} (${c.percentComplete}%)`),
           tours: [p.has3DTour && '3D', p.hasVRTour && 'VR', p.hasCinematicTour && 'video'].filter(Boolean),
-          developer: p.developer ? { name: p.developer.companyName, verified: p.developer.kybStatus === 'APPROVED', ref: `developer:${p.developer.id}` } : (p.managed?.ownerName ?? p.developerName ?? null),
+          developer: p.developer ? { name: p.developer.companyName, verified: p.developer.kybStatus === 'APPROVED' && !p.developer.badgeRemovedAt, ref: `developer:${p.developer.id}` } : (p.managed?.ownerName ?? p.developerName ?? null),
           listed_by_agent: p.listedByAgent ? { name: p.listedByAgent.displayName, ref: `agent:${p.listedByAgent.id}` } : null,
           rentals_in_building: p.rentListings.map((r) => ({ ref: `rental:${r.slug}`, name: r.name, rent: money(r.priceFrom, r.currency) })),
           how_to_act: 'On the listing page people can take the tour, send an enquiry, chat, or book a viewing.',
@@ -387,7 +387,7 @@ export class AdvisorTools {
       content: JSON.stringify({
         developers: hits.map((d) => ({
           ref: `developer:${d.id}`, name: d.companyName,
-          verified_by_eresi: d.verified, note: d.verified ? undefined : 'Listed by the e-resi team for this developer; the developer has not joined or been checked yet.',
+          verified_by_eresi: d.verified, note: d.verified ? undefined : d.account ? 'Checked account, but e-resi has asked for more proof and the blue badge is paused until they provide it.' : 'Listed by the e-resi team for this developer; the developer has not joined or been checked yet.',
           founded: d.establishedYear, completed_projects: d.completedProjects || null, about: short(d.description, 300),
           live_developments: d.properties.slice(0, 6).map((p) => ({ ref: `home:${p.slug}`, name: p.name, area: p.neighborhood, price: range(p.priceFrom, p.priceTo, p.currency) })),
         })),

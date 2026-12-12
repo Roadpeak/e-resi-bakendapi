@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { KybStatus, UserRole } from '@prisma/client';
+import { KybStatus, Prisma, UserRole } from '@prisma/client';
+import { BADGE_REQUIREMENTS } from '../agents/agents.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PaginationDto } from '../common/dto/pagination.dto.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
@@ -388,6 +389,34 @@ export class AdminUsersService {
       await this.events.kybRejected(after.userId, after.companyName, notes);
     }
 
+    return { before, after };
+  }
+
+  /**
+   * Pause or give back a developer's blue badge. Pausing keeps them and their
+   * listings live; it only takes away the trust mark until they send what the
+   * reason asks for. The developer is told either way.
+   */
+  async setBadge(profileId: string, adminId: string, verified: boolean, reason?: string, requirements: string[] = []) {
+    const before = await this.prisma.developerProfile.findUnique({ where: { id: profileId } });
+    if (!before) throw new NotFoundException('Developer profile not found');
+    if (verified) {
+      if (!before.badgeRemovedAt) return { before, after: before };
+      const after = await this.prisma.developerProfile.update({
+        where: { id: profileId },
+        data: { badgeRemovedAt: null, badgeRemovedBy: null, badgeRemovedReason: null, badgeRequirements: [], badgeSubmission: Prisma.DbNull, badgeSubmittedAt: null },
+      });
+      await this.events.developerBadgeRestored(after.userId, after.companyName).catch(() => undefined);
+      return { before, after };
+    }
+    const why = reason?.trim();
+    if (!why) throw new BadRequestException('Say why the badge is being removed and what is needed');
+    const needs = [...new Set(requirements.filter((r) => BADGE_REQUIREMENTS.includes(r as never)))];
+    const after = await this.prisma.developerProfile.update({
+      where: { id: profileId },
+      data: { badgeRemovedAt: new Date(), badgeRemovedBy: adminId, badgeRemovedReason: why, badgeRequirements: needs, badgeSubmission: Prisma.DbNull, badgeSubmittedAt: null },
+    });
+    await this.events.developerBadgeRemoved(after.userId, after.companyName, why, needs).catch(() => undefined);
     return { before, after };
   }
 }

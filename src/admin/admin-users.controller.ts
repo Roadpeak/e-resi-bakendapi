@@ -147,4 +147,22 @@ export class AdminUsersController {
     });
     return after;
   }
+
+  @Patch('developers/:profileId/badge')
+  @ApiOperation({ summary: 'Admin: remove (with a reason and what is needed) or restore a developer’s verified badge; they stay live' })
+  async setBadge(
+    @Param('profileId') profileId: string,
+    @Body() body: { verified: boolean; reason?: string; requirements?: string[] },
+    @CurrentUser() actor: { id: string },
+  ) {
+    const { after } = await this.service.setBadge(profileId, actor.id, !!body.verified, body.reason, body.requirements ?? []);
+    await this.audit.record({
+      actorId: actor.id,
+      action: body.verified ? 'developer.badge.restore' : 'developer.badge.remove',
+      targetType: 'DeveloperProfile',
+      targetId: profileId,
+      summary: `${after.companyName}: badge ${body.verified ? 'restored' : `removed (${body.reason ?? ''})`}`,
+    });
+    return after;
+  }
 }

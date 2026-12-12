@@ -88,6 +88,16 @@ export class UsersController {
     return this.usersService.updateMyDeveloperProfile(user.id, dto);
   }
 
+  @Post('developers/me/badge-evidence')
+  @Roles(UserRole.DEVELOPER)
+  @ApiOperation({ summary: 'Developer: send the links, documents or note asked for to restore the verified badge' })
+  badgeEvidence(
+    @CurrentUser() user: { id: string },
+    @Body() body: { note?: string; links?: string[]; documents?: { url: string; label?: string }[] },
+  ) {
+    return this.usersService.submitBadgeEvidence(user.id, body);
+  }
+
   @Post('developers/me/verification-docs')
   @Roles(UserRole.DEVELOPER)
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 15 * 1024 * 1024 } }))

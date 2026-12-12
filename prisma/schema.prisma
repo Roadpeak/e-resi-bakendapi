@@ -437,6 +437,14 @@ model DeveloperProfile {
   kybDocuments          Json?
   kybReviewedAt         DateTime?
   kybReviewedBy         String?
+  /// The blue verified badge, as for agents: an admin can pause it with a
+  /// reason and a list of what is needed, without hiding the developer.
+  badgeRemovedAt        DateTime?
+  badgeRemovedBy        String?
+  badgeRemovedReason    String?
+  badgeRequirements     String[]         @default([])
+  badgeSubmission       Json?
+  badgeSubmittedAt      DateTime?
   onboarding            Json?
   onboardingSubmittedAt DateTime?
   createdAt             DateTime         @default(now())
