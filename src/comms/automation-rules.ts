@@ -204,6 +204,42 @@ const ROLE_TIP: Partial<Record<UserRole, string>> = {
 };
 const browse = (ctx: Ctx, who: Who) => `${ctx.app}${who.role === 'TENANT' ? '/rent' : '/properties'}`;
 
+
+// ─── Listing websites ──────────────────────────────────────────────────────
+
+/** The web catalogue has more than 20 designs (web lib/branding/templates.ts); say so without a number that goes stale. */
+const SITE_TEMPLATES = 'more than 20';
+const SITE_EXAMPLES = 'Dark Luxury, Showcase and Prestige';
+
+/** A listing website nobody has touched: standard design, nothing restyled, rearranged or reworded. */
+const UNTOUCHED = {
+  OR: [{ templateKey: null }, { templateKey: 'CLASSIC' }],
+  brandColor: null, brandFont: null, heroStyle: null, ctaLabel: null, navbarStyle: null,
+  sectionOrder: { isEmpty: true }, hiddenSections: { isEmpty: true }, sectionCopy: { equals: Prisma.AnyNull },
+} satisfies Prisma.PropertyWhereInput;
+
+interface Site {
+  name: string; slug: string; createdAt: Date; customDomain: string | null; templateKey: string | null;
+  brandColor: string | null; brandFont: string | null; heroStyle: string | null; ctaLabel: string | null; navbarStyle: string | null;
+  sectionOrder: string[]; hiddenSections: string[]; sectionCopy: Prisma.JsonValue;
+}
+const untouched = (s: Site) => (!s.templateKey || s.templateKey === 'CLASSIC') && !s.brandColor && !s.brandFont && !s.heroStyle
+  && !s.ctaLabel && !s.navbarStyle && !s.sectionOrder.length && !s.hiddenSections.length && (s.sectionCopy == null);
+
+/** Their own live developments or listings, oldest first, with what the website editor changes. */
+async function sitesOf(ctx: Ctx, who: Who): Promise<Site[]> {
+  const a = who.agentProfile?.id; const d = who.developerProfile?.id;
+  if (!a && !d) return [];
+  return ctx.prisma.property.findMany({
+    where: { ...(a ? { listedByAgentId: a } : { developerId: d }), status: { in: [...LIVE_SALE] } },
+    select: { name: true, slug: true, createdAt: true, customDomain: true, templateKey: true, brandColor: true, brandFont: true, heroStyle: true, ctaLabel: true, navbarStyle: true, sectionOrder: true, hiddenSections: true, sectionCopy: true },
+    orderBy: { createdAt: 'asc' }, take: 100,
+  });
+}
+/** Where the owner edits a listing's website. */
+const siteLink = (who: Who, slug: string, page: 'customise' | 'domain') =>
+  who.role === 'AGENT' ? `/agent/listings/${slug}/${page}` : `/dashboard/properties/${slug}/${page}`;
+
 // ─── The rules ─────────────────────────────────────────────────────────────
 
 const PRO: UserRole[] = ['AGENT', 'DEVELOPER'];
@@ -608,6 +644,146 @@ export const RULES: Rule[] = [
         vars: { open: plural(open.length, 'development', 'developments'), best: `${open[0].commissionPercent}%`, example: clean(open[0].property.name) },
         cta: `${ctx.app}/agent/mandates`, summary: `${plural(open.length, 'development', 'developments')} open, never asked`,
       };
+    },
+  },
+
+  // ─── Websites: every listing has one, so tell people what they can do with it ─
+  {
+    key: 'pro-site-intro', name: 'Every listing has a website', group: 'PRO', priority: 8.05, roles: PRO,
+    when: 'Has a live development or listing whose website they have never touched: standard design, no colours or sections changed, no own address.',
+    variables: [V('listing', 'one of their listings'), V('address', 'where its website is live now'), V('templates', 'how many designs there are')],
+    defaults: {
+      subject: '{{firstName}}, {{listing}} already has its own website',
+      preheader: 'Built automatically in seconds. Make it yours and connect your own domain.',
+      heading: 'Did you know {{listing}} has its own website?',
+      body: 'Hi {{firstName}},\n\nEvery development you list on e-resi gets its own world-class website, built automatically within seconds. **{{listing}}**’s is live right now at {{address}}.\n\nMake it yours: pick from {{templates}} designs, set your colours and fonts, choose which sections show and rewrite any heading. Then connect your own domain so buyers type your name, not ours.\n\nIt costs nothing extra and keeps itself up to date: change a price or add photos and the website changes with it.',
+      ctaLabel: 'Customise the website', cooldownDays: 60, maxPerPerson: 1,
+    },
+    sample: { vars: { listing: 'Riverside Gardens', address: 'e-resi.com/riverside-gardens', templates: SITE_TEMPLATES }, cta: '/dashboard/properties/riverside-gardens/customise', summary: 'Riverside Gardens: website never customised' },
+    candidates: async (ctx) => ids(ctx, { id: { in: await ownersOf(ctx, { status: { in: [...LIVE_SALE] }, customDomain: null, ...UNTOUCHED }, null) }, ...people(PRO, true), lastSeenAt: { gte: ago(ctx, 60) } }),
+    async facts(ctx, who) {
+      const sites = await sitesOf(ctx, who);
+      if (!sites.length || sites.some((s) => !untouched(s) || s.customDomain)) return null;
+      const s = sites[0];
+      return {
+        vars: { listing: clean(s.name), address: `[e-resi.com/${s.slug}](${ctx.app}/${s.slug})`, templates: SITE_TEMPLATES },
+        cta: `${ctx.app}${siteLink(who, s.slug, 'customise')}`, summary: `${clean(s.name)}: website never customised`,
+      };
+    },
+  },
+  {
+    key: 'pro-site-save-money', name: 'Don’t pay for a property website', group: 'PRO', priority: 8.1, roles: PRO,
+    when: 'Listed something in the last 30 days and has not customised its website yet.',
+    variables: [V('listing', 'their newest listing')],
+    defaults: {
+      subject: 'Don’t pay for {{listing}}’s website',
+      preheader: 'It was built the moment you listed it. Five minutes makes it yours.',
+      heading: 'Your next property website is already built',
+      body: 'Hi {{firstName}},\n\nA website for a new project usually takes weeks and costs a lot. **{{listing}}** got one on e-resi within seconds of being listed, at no extra cost, with tours, floor plans, prices, enquiries and viewing bookings built in.\n\nSpend five minutes making it yours: a design that suits the project, your colours, your own domain. Then put the money you saved into marketing.',
+      ctaLabel: 'Make it mine', cooldownDays: 30, maxPerPerson: 3,
+    },
+    sample: { vars: { listing: 'Riverside Gardens' }, cta: '/dashboard/properties/riverside-gardens/customise', summary: 'Riverside Gardens: new, website not customised' },
+    candidates: async (ctx) => ids(ctx, { id: { in: await ownersOf(ctx, { status: { in: [...LIVE_SALE] }, createdAt: { gte: ago(ctx, 30) }, ...UNTOUCHED }, null) }, ...people(PRO, true), lastSeenAt: { gte: ago(ctx, 60) } }),
+    async facts(ctx, who) {
+      const s = (await sitesOf(ctx, who)).filter((x) => x.createdAt >= ago(ctx, 30) && untouched(x)).sort((a, b) => +b.createdAt - +a.createdAt)[0];
+      if (!s) return null;
+      return { vars: { listing: clean(s.name) }, cta: `${ctx.app}${siteLink(who, s.slug, 'customise')}`, summary: `${clean(s.name)}: new, website not customised` };
+    },
+  },
+  {
+    key: 'pro-site-templates', name: 'Try a new website design', group: 'PRO', priority: 8.6, roles: PRO,
+    when: 'Every live listing is still on the standard design, and they have either changed something else on the website or listed it 3+ weeks ago.',
+    variables: [V('listing', 'the listing to restyle'), V('templates', 'how many designs there are'), V('examples', 'a few design names')],
+    defaults: {
+      subject: 'Try a new look for {{listing}}',
+      preheader: '{{templates}} website designs, previewed with your own photos.',
+      heading: '{{templates}} designs, one click each',
+      body: 'Hi {{firstName}},\n\n**{{listing}}** is still on our standard website design. You can switch it to any of {{templates}} designs, like {{examples}}, and preview each one with your own photos and prices before you choose.\n\nYour content, tours and enquiry forms come with you. Only the look changes, and you can switch back any time.',
+      ctaLabel: 'Browse designs', cooldownDays: 45, maxPerPerson: 2,
+    },
+    sample: { vars: { listing: 'Riverside Gardens', templates: SITE_TEMPLATES, examples: SITE_EXAMPLES }, cta: '/dashboard/properties/riverside-gardens/customise', summary: 'Riverside Gardens: still on the standard design' },
+    candidates: async (ctx) => ids(ctx, { id: { in: await ownersOf(ctx, { status: { in: [...LIVE_SALE] }, OR: [{ templateKey: null }, { templateKey: 'CLASSIC' }] }, null) }, ...people(PRO, true), lastSeenAt: { gte: ago(ctx, 60) } }),
+    async facts(ctx, who) {
+      const sites = await sitesOf(ctx, who);
+      if (!sites.length || sites.some((s) => s.templateKey && s.templateKey !== 'CLASSIC')) return null;
+      // Someone who has already tinkered is the warmest; otherwise give a new listing three weeks first.
+      const s = sites.find((x) => !untouched(x)) ?? sites.find((x) => x.createdAt <= ago(ctx, 21));
+      if (!s) return null;
+      return {
+        vars: { listing: clean(s.name), templates: SITE_TEMPLATES, examples: SITE_EXAMPLES },
+        cta: `${ctx.app}${siteLink(who, s.slug, 'customise')}`, summary: `${clean(s.name)}: still on the standard design`,
+      };
+    },
+  },
+  {
+    key: 'pro-site-agent-listing-domain', name: 'Your own domain for a listing', group: 'PRO', priority: 8.45, roles: ['AGENT'],
+    when: 'An agent whose own live listings have no web address of their own.',
+    variables: [V('listing', 'one of their listings'), V('example', 'an example address')],
+    defaults: {
+      subject: 'Put {{listing}} on its own domain',
+      preheader: 'Its website is ready. Give it an address you can print.',
+      heading: '{{listing}}, at its own address',
+      body: 'Hi {{firstName}},\n\n**{{listing}}** already has its own website on e-resi. Connect a domain like **{{example}}** and put it on your signboards, flyers and WhatsApp status.\n\nBuy a new address through us and we set it all up, or connect one you already own: we show you what to change, or do it with you.',
+      ctaLabel: 'Connect a domain', cooldownDays: 60, maxPerPerson: 1,
+    },
+    sample: { vars: { listing: 'Kileleshwa 3 bed', example: 'kileleshwa3bed.co.ke' }, cta: '/agent/listings/kileleshwa-3-bed/domain', summary: 'Listing has no own address' },
+    candidates: (ctx) => ids(ctx, {
+      ...people(['AGENT'], true), lastSeenAt: { gte: ago(ctx, 60) },
+      agentProfile: { ownedListings: { some: { status: { in: [...LIVE_SALE] }, customDomain: null }, none: { customDomain: { not: null } } } },
+    }),
+    async facts(ctx, who) {
+      const sites = await sitesOf(ctx, who);
+      if (!sites.length || sites.some((s) => s.customDomain)) return null;
+      const s = sites[0];
+      return { vars: { listing: clean(s.name), example: `${s.slug.replace(/-/g, '')}.co.ke` }, cta: `${ctx.app}/agent/listings/${s.slug}/domain`, summary: `${clean(s.name)}: no own address` };
+    },
+  },
+  {
+    key: 'pro-site-agent-template', name: 'A new look for your agent website', group: 'PRO', priority: 8.7, roles: ['AGENT'],
+    when: 'An agent whose website has been on for 2+ weeks, still on the standard design, with no other design unlocked.',
+    variables: [V('address', 'their website address'), V('designs', 'how many designs they can pick from')],
+    defaults: {
+      subject: 'Your website could look like this',
+      preheader: 'New designs for {{address}}, previewed with your own listings.',
+      heading: 'Try a new design for your website',
+      body: 'Hi {{firstName}},\n\nYour website at **{{address}}** is still on the standard design. There are {{designs}} to choose from, and you can preview any of them with your own listings, photo and colours before switching.\n\nA fresh look is a good reason to share your link again on WhatsApp and social media.',
+      ctaLabel: 'See the designs', cooldownDays: 60, maxPerPerson: 2,
+    },
+    sample: { vars: { address: 'aminahomes.e-resi.com', designs: '8 designs' }, cta: '/agent/website', summary: 'Website on the standard design' },
+    candidates: (ctx) => ids(ctx, {
+      ...people(['AGENT'], true), lastSeenAt: { gte: ago(ctx, 60) },
+      agentProfile: { siteActivatedAt: { lte: ago(ctx, 14) }, siteTemplate: 'CLASSIC', templateUnlocks: { none: {} } },
+    }),
+    async facts(ctx, who) {
+      if (!who.agentProfile) return null;
+      const a = await ctx.prisma.agentProfile.findUnique({ where: { id: who.agentProfile.id }, select: { siteActivatedAt: true, siteTemplate: true, siteHandle: true, siteCustomDomain: true, _count: { select: { templateUnlocks: true } } } });
+      if (!a?.siteActivatedAt || a.siteTemplate !== 'CLASSIC' || a._count.templateUnlocks) return null;
+      const designs = await ctx.prisma.agentSiteTemplate.count({ where: { isActive: true } });
+      if (designs < 2) return null;
+      return { vars: { address: a.siteCustomDomain ?? `${a.siteHandle}.e-resi.com`, designs: plural(designs, 'design', 'designs') }, cta: `${ctx.app}/agent/website`, summary: 'Website on the standard design' };
+    },
+  },
+  {
+    key: 'pro-site-agent-domain', name: 'Your own domain for your website', group: 'PRO', priority: 8.75, roles: ['AGENT'],
+    when: 'An agent whose website has been on for a week or more on the free e-resi address, with no domain of their own.',
+    variables: [V('address', 'their e-resi address'), V('example', 'an example domain')],
+    defaults: {
+      subject: 'Make {{address}} yours: connect your own domain',
+      preheader: 'Your name, your address. We set it up.',
+      heading: 'Your website, at your own address',
+      body: 'Hi {{firstName}},\n\nYour website is live at **{{address}}**. Connect your own domain, like **{{example}}**, and it becomes the address on your business card, your email signature and your social pages.\n\nBuy one through us and we do everything, or connect one you already own in a few minutes.',
+      ctaLabel: 'Connect my domain', cooldownDays: 60, maxPerPerson: 2,
+    },
+    sample: { vars: { address: 'aminahomes.e-resi.com', example: 'aminahomes.co.ke' }, cta: '/agent/website', summary: 'Website without own domain' },
+    candidates: (ctx) => ids(ctx, {
+      ...people(['AGENT'], true), lastSeenAt: { gte: ago(ctx, 60) },
+      agentProfile: { siteActivatedAt: { lte: ago(ctx, 7) }, siteCustomDomain: null },
+    }),
+    async facts(ctx, who) {
+      if (!who.agentProfile) return null;
+      const a = await ctx.prisma.agentProfile.findUnique({ where: { id: who.agentProfile.id }, select: { siteActivatedAt: true, siteHandle: true, siteCustomDomain: true } });
+      if (!a?.siteActivatedAt || a.siteCustomDomain || !a.siteHandle) return null;
+      return { vars: { address: `${a.siteHandle}.e-resi.com`, example: `${a.siteHandle}.co.ke` }, cta: `${ctx.app}/agent/website`, summary: 'Website without own domain' };
     },
   },
 
