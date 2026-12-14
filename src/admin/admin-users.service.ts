@@ -1,10 +1,14 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { KybStatus, Prisma, UserRole } from '@prisma/client';
 import { BADGE_REQUIREMENTS } from '../agents/agents.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PaginationDto } from '../common/dto/pagination.dto.js';
 import { PlatformEventsService } from '../notifications/platform-events.service.js';
 import { StorageService } from '../media/storage.service.js';
+import { MailService } from '../mail/mail.service.js';
+import { NotificationsService } from '../notifications/notifications.service.js';
+import { resolveAppUrl } from '../common/app-url.js';
 
 @Injectable()
 export class AdminUsersService {
@@ -12,7 +16,15 @@ export class AdminUsersService {
     private readonly prisma: PrismaService,
     private readonly events: PlatformEventsService,
     private readonly storage: StorageService,
-  ) {}
+    private readonly mail: MailService,
+    private readonly notifications: NotificationsService,
+    config: ConfigService,
+  ) {
+    this.appUrl = resolveAppUrl(config);
+  }
+
+  private readonly appUrl: string;
+  private readonly log = new Logger(AdminUsersService.name);
 
   // ─── Users ────────────────────────────────────────────────────────────────
 
@@ -204,24 +216,55 @@ export class AdminUsersService {
   async setRole(id: string, role: UserRole) {
     const before = await this.prisma.user.findUnique({ where: { id } });
     if (!before) throw new NotFoundException('User not found');
+    if (before.role === role) return { before, after: before };
     if (before.role === UserRole.ADMIN && role !== UserRole.ADMIN) {
       const admins = await this.prisma.user.count({ where: { role: UserRole.ADMIN } });
       if (admins <= 1) throw new BadRequestException('Cannot demote the last admin');
     }
-    // A developer account needs a company profile to function.
+    const name = `${before.firstName ?? ''} ${before.lastName ?? ''}`.trim() || before.email.split('@')[0];
+    // Someone who signed up as a buyer, investor or tenant by mistake becomes a
+    // working developer or agent: the profile their dashboard needs is made
+    // here, and they finish it (company details, verification) themselves.
     if (role === UserRole.DEVELOPER) {
       const profile = await this.prisma.developerProfile.findUnique({ where: { userId: id } });
+      if (!profile) await this.prisma.developerProfile.create({ data: { userId: id, companyName: name, phone: before.phone, email: before.email } });
+    }
+    if (role === UserRole.AGENT) {
+      const profile = await this.prisma.agentProfile.findUnique({ where: { userId: id } });
       if (!profile) {
-        await this.prisma.developerProfile.create({
+        await this.prisma.agentProfile.create({
           data: {
-            userId: id,
-            companyName: `${before.firstName ?? ''} ${before.lastName ?? ''}`.trim() || before.email,
+            userId: id, kind: 'INDIVIDUAL', displayName: name, phone: before.phone, email: before.email,
+            // Every kind of work to start with, so they surface once approved; they narrow it in their profile.
+            specialties: ['APARTMENT_RENTAL', 'APARTMENT_PURCHASE', 'VILLA_RENTAL', 'VILLA_PURCHASE', 'COMMERCIAL_RENTAL', 'COMMERCIAL_PURCHASE', 'LAND_SALE'],
           },
         });
       }
     }
     const after = await this.prisma.user.update({ where: { id }, data: { role } });
+    await this.announceRole(after.id, after.email, after.firstName, role);
     return { before, after };
+  }
+
+  /** Tell the person their account type changed, by email and in their notifications, with where to go next. */
+  private async announceRole(userId: string, email: string, firstName: string | null, role: UserRole) {
+    const what: Partial<Record<UserRole, { label: string; next: string; path: string; cta: string }>> = {
+      DEVELOPER: { label: 'a developer account', next: 'Your developer dashboard is open. Add your company details and send your verification documents, then list your first development.', path: '/dashboard', cta: 'Open your dashboard' },
+      AGENT: { label: 'an agent account', next: 'Your agent dashboard is open. Complete your profile and send your verification documents so buyers can find you, then add your first listing.', path: '/agent', cta: 'Open your dashboard' },
+      BUYER: { label: 'a buyer account', next: 'You can save homes, book viewings and chat with developers and agents.', path: '/account', cta: 'Open your account' },
+      INVESTOR: { label: 'an investor account', next: 'You can save homes, book viewings and chat with developers and agents.', path: '/account', cta: 'Open your account' },
+      TENANT: { label: 'a tenant account', next: 'You can save rentals, book viewings and chat with landlords and agents.', path: '/account', cta: 'Open your account' },
+    };
+    const w = what[role];
+    if (!w) return;
+    const title = `Your account is now ${w.label}`;
+    const body = `Hi ${firstName?.trim() || 'there'},\n\nWe’ve changed your e-resi account to ${w.label}. ${w.next}\n\nIf you sign in on another device, sign out and back in to see the change.`;
+    try {
+      await this.notifications.createNotification(userId, 'SYSTEM_ANNOUNCEMENT', title, w.next, undefined, undefined, w.path);
+      await this.mail.sendNotice(email, title, title, body, { label: w.cta, url: `${this.appUrl}${w.path}` });
+    } catch (err) {
+      this.log.warn(`Role change notice for ${userId} failed: ${(err as Error).message}`);
+    }
   }
 
   async verifyEmail(id: string) {
