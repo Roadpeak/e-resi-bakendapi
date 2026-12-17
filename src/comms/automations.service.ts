@@ -14,10 +14,14 @@ const RULE_ICON: Record<string, Icon> = {
   'pro-site-save-money': 'idea', 'pro-site-templates': 'palette', 'pro-site-agent-listing-domain': 'link', 'pro-site-agent-template': 'palette',
   'pro-site-agent-domain': 'link', 'seeker-saved-news': 'progress', 'seeker-new-homes': 'home', 'seeker-saved-follow-up': 'heart',
   'seeker-come-back': 'search', 'seeker-getting-started': 'compass', 'owner-claim-unfinished': 'key', 'owner-claim-reminder': 'key',
+  'owner-tour-website': 'globe', 'owner-tour-agent-site': 'globe', 'owner-tour-leads': 'message', 'owner-tour-agents': 'partner', 'owner-tour-earn': 'card',
+  'owner-tour-partners': 'link', 'owner-tour-results': 'chart', 'owner-tour-team': 'team', 'owner-tour-reels': 'video',
+  'pro-exchange-sales': 'partner', 'pro-exchange-leads': 'chart', 'pro-exchange-partners': 'link', 'pro-agent-opportunities': 'card',
 };
 import { OWNER_RULE, OWNER_RULES, RULE, RULES, type Copy, type Ctx, type Facts, type Rule, type Who } from './automation-rules.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { ManagedMailService, type ClaimCopy, type ClaimKind } from '../managed-listings/managed-mail.service.js';
+import { OWNER_AUTO_KINDS } from '../managed-listings/claim-tour.js';
 
 /**
  * Sends the automatic emails one person at a time. Each tick it looks at the
@@ -149,9 +153,9 @@ export class AutomationsService {
     ]);
     const waiting = new Map<string, number>();
     for (const [, k] of this.line) waiting.set(k[0], (waiting.get(k[0]) ?? 0) + 1);
-    const ownerSent = await this.prisma.managedListingEmail.groupBy({ by: ['kind'], where: { kind: { in: ['REMINDER', 'UNFINISHED'] }, ok: true }, _count: { _all: true }, _max: { createdAt: true } });
-    const ownerWeek = await this.prisma.managedListingEmail.groupBy({ by: ['kind'], where: { kind: { in: ['REMINDER', 'UNFINISHED'] }, ok: true, createdAt: { gte: new Date(Date.now() - 7 * DAY) } }, _count: { _all: true } });
-    const claimed = await this.prisma.managedListing.count({ where: { status: { not: 'MANAGED' }, emails: { some: { kind: { in: ['REMINDER', 'UNFINISHED'] }, ok: true } } } });
+    const ownerSent = await this.prisma.managedListingEmail.groupBy({ by: ['kind'], where: { kind: { in: OWNER_AUTO_KINDS }, ok: true }, _count: { _all: true }, _max: { createdAt: true } });
+    const ownerWeek = await this.prisma.managedListingEmail.groupBy({ by: ['kind'], where: { kind: { in: OWNER_AUTO_KINDS }, ok: true, createdAt: { gte: new Date(Date.now() - 7 * DAY) } }, _count: { _all: true } });
+    const claimed = await this.prisma.managedListing.count({ where: { status: { not: 'MANAGED' }, emails: { some: { kind: { in: OWNER_AUTO_KINDS }, ok: true } } } });
     return {
       owners: OWNER_RULES.map((r) => {
         const row = rows.find((x) => x.key === r.key)!;
@@ -239,7 +243,7 @@ export class AutomationsService {
     const cta = facts.cta.startsWith('/') ? `${this.comms.appUrl}${facts.cta}` : facts.cta;
     // The bubble's red count: the first number among what the email is about.
     const count = Number((['waiting', 'newCount', 'views', 'open', 'homes'].map((k) => facts.vars[k]).find(Boolean) ?? '').replace(/,/g, '').match(/\d+/)?.[0]) || null;
-    return { subject: copy.subject, preheader: copy.preheader, heading: copy.heading, body: copy.body, ctaLabel: copy.ctaLabel || null, ctaUrl: copy.ctaLabel ? cta : null, icon: RULE_ICON[key] ?? null, count };
+    return { subject: copy.subject, preheader: copy.preheader, heading: copy.heading, body: copy.body, ctaLabel: copy.ctaLabel || null, ctaUrl: copy.ctaLabel ? cta : null, icon: RULE_ICON[key] ?? null, count, imageUrl: RULE.get(key)?.demo ? `https://e-resi.com/email/features/${RULE.get(key)!.demo}.jpg` : null };
   }
 
   /**
@@ -251,7 +255,7 @@ export class AutomationsService {
     const edits = Object.fromEntries(Object.entries(copy ?? {}).filter(([, v]) => v !== undefined));
     if (row && OWNER_RULE.has(key)) {
       const w = { ...row, ...edits } as ClaimCopy;
-      const p = await this.owners.previewClaimReminder(w, this.ownerLine.find(([, k]) => k.includes(OWNER_RULE.get(key)!.kind))?.[0]);
+      const p = await this.owners.previewClaimReminder(w, this.ownerLine.find(([, k]) => k.includes(OWNER_RULE.get(key)!.kind))?.[0], OWNER_RULE.get(key)!.kind);
       return { real: p.real, fits: p.real, name: p.name, subject: p.subject, html: p.html };
     }
     const rule = RULE.get(key); if (!rule || !row) throw new NotFoundException('No such automatic email');
@@ -389,7 +393,7 @@ export class AutomationsService {
     const rules: Partial<Record<ClaimKind, ClaimCopy>> = {};
     for (const r of OWNER_RULES) {
       const row = rows.find((x) => x.key === r.key);
-      if (row?.enabled) rules[r.kind] = { subject: row.subject, heading: row.heading, body: row.body, cooldownDays: row.cooldownDays, maxPerPerson: row.maxPerPerson };
+      if (row?.enabled) rules[r.kind] = { subject: row.subject, heading: row.heading, body: row.body, ctaLabel: row.ctaLabel, cooldownDays: row.cooldownDays, maxPerPerson: row.maxPerPerson };
     }
     this.ownerLine = Object.keys(rules).length
       ? (await this.owners.claimCandidates(rules).catch((e) => { this.logger.error(`Owner reminders: ${(e as Error).message}`); return []; })).map((c) => [c.id, c.kinds] as [string, ClaimKind[]])
@@ -476,7 +480,7 @@ export class AutomationsService {
     const since = nairobiMidnight();
     const [a, b] = await Promise.all([
       this.prisma.automationSend.count({ where: { status: 'SENT', sentAt: { gte: since } } }),
-      this.prisma.managedListingEmail.count({ where: { kind: { in: ['REMINDER', 'UNFINISHED'] }, ok: true, createdAt: { gte: since } } }),
+      this.prisma.managedListingEmail.count({ where: { kind: { in: OWNER_AUTO_KINDS }, ok: true, createdAt: { gte: since } } }),
     ]);
     return a + b;
   }
@@ -487,7 +491,7 @@ export class AutomationsService {
     const rules: Partial<Record<ClaimKind, ClaimCopy>> = {};
     for (const r of OWNER_RULES) {
       const row = rows.find((x) => x.key === r.key);
-      if (row?.enabled) rules[r.kind] = { subject: row.subject, heading: row.heading, body: row.body, cooldownDays: row.cooldownDays, maxPerPerson: row.maxPerPerson };
+      if (row?.enabled) rules[r.kind] = { subject: row.subject, heading: row.heading, body: row.body, ctaLabel: row.ctaLabel, cooldownDays: row.cooldownDays, maxPerPerson: row.maxPerPerson };
     }
     const still = (await this.owners.claimCandidates(rules)).find((c) => c.id === id);
     const kind = kinds.find((k) => still?.kinds.includes(k));

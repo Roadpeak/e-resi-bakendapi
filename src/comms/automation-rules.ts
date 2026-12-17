@@ -7,6 +7,7 @@
  */
 import { Prisma, UserRole } from '@prisma/client';
 import type { PrismaService } from '../prisma/prisma.service.js';
+import type { TourKind } from '../managed-listings/claim-tour.js';
 
 export interface Ctx { prisma: PrismaService; app: string; now: Date }
 export interface Who {
@@ -44,6 +45,8 @@ export interface Rule {
   defaults: Copy;
   /** Shown in the preview when nobody fits right now. */
   sample: Facts;
+  /** A picture showing the feature (web public/email/features/<demo>.png), shown above the words. */
+  demo?: string;
   /** Ids of people who may fit, cheaply; `facts` decides. */
   candidates(ctx: Ctx): Promise<string[]>;
   facts(ctx: Ctx, who: Who): Promise<Facts | null>;
@@ -940,6 +943,119 @@ export const RULES: Rule[] = [
       return { vars: { tip: ROLE_TIP[who.role] ?? ROLE_TIP.BUYER!, kind: ROLE_WORD[who.role] ?? 'homes' }, cta: browse(ctx, who), summary: 'New, nothing saved yet' };
     },
   },
+  // ─── e-resi Exchange, for people already on e-resi ─────────────────────────
+  {
+    key: 'pro-agent-opportunities', name: 'Sales opportunities to earn from', group: 'PRO', priority: 7.5, roles: ['AGENT'], demo: 'earn',
+    when: 'An agent who hasn’t joined any Exchange campaign while campaigns are open to every agent.',
+    variables: [V('open', 'how many opportunities are open, e.g. “3 opportunities”'), V('best', 'the best-paying one, in a sentence')],
+    defaults: {
+      subject: '{{firstName}}, {{open}} to earn commission on e-resi',
+      preheader: 'Developers pay a set commission for every unit you sell.',
+      heading: '{{open}} open to you',
+      body: 'Hi {{firstName}},\n\nDevelopers on e-resi are paying agents to sell their homes.{{best}}\n\nJoin one, register your buyer before the first viewing, and that buyer is protected for you. The developer confirms the sale, and your commission goes to your wallet, paid to M-Pesa or your bank.',
+      ctaLabel: 'See opportunities', cooldownDays: 21, maxPerPerson: 4,
+    },
+    sample: { vars: { open: '3 opportunities', best: ' Riverside Gardens pays KES 150,000 for every unit sold.' }, cta: '/agent/opportunities', summary: '3 open, none joined' },
+    async candidates(ctx) {
+      const live = await ctx.prisma.exchangeCampaign.count({ where: { status: 'ACTIVE', openToAll: true } });
+      if (!live) return [];
+      const joined = await ctx.prisma.exchangePartner.findMany({ where: { agentProfileId: { not: null }, participations: { some: {} } }, select: { agentProfileId: true } });
+      return ids(ctx, { ...people(['AGENT'], true), lastSeenAt: { gte: ago(ctx, 90) }, agentProfile: { id: { notIn: joined.map((j) => j.agentProfileId!) } } });
+    },
+    async facts(ctx, who) {
+      if (!who.agentProfile) return null;
+      const partner = await ctx.prisma.exchangePartner.findUnique({ where: { agentProfileId: who.agentProfile.id }, select: { _count: { select: { participations: true } } } });
+      if (partner?._count.participations) return null;
+      const live = await ctx.prisma.exchangeCampaign.findMany({
+        where: { status: 'ACTIVE', openToAll: true }, orderBy: { createdAt: 'desc' }, take: 50,
+        select: { kind: true, commission: true, commissionType: true, askingPrice: true, costPerLead: true, currency: true, property: { select: { name: true, priceFrom: true } } },
+      });
+      if (!live.length) return null;
+      const worth = (c: (typeof live)[number]) => (c.kind === 'SALES' ? (c.commissionType === 'PERCENT' ? ((c.askingPrice ?? c.property.priceFrom ?? 0) * (c.commission ?? 0)) / 100 : c.commission ?? 0) : 0);
+      const best = [...live].sort((a, b) => worth(b) - worth(a))[0];
+      const amount = worth(best);
+      return {
+        vars: {
+          open: plural(live.length, 'opportunity', 'opportunities'),
+          best: amount ? ` ${clean(best.property.name)} pays ${best.currency} ${n(Math.round(amount))} for every unit sold.` : best.costPerLead ? ` ${clean(best.property.name)} pays ${best.currency} ${n(best.costPerLead)} for every verified buyer enquiry.` : '',
+        },
+        cta: `${ctx.app}/agent/opportunities`, summary: `${live.length} open, none joined`,
+      };
+    },
+  },
+  {
+    key: 'pro-exchange-sales', name: 'Agents sell it on commission', group: 'PRO', priority: 8.25, roles: ['DEVELOPER'], demo: 'agents',
+    when: 'A developer with a live development who has never run an Exchange sales campaign.',
+    variables: [V('listing', 'one of their developments'), V('agents', 'how many agents are on e-resi, in a sentence')],
+    defaults: {
+      subject: 'Let agents sell {{listing}}, and pay only when they do',
+      preheader: 'Set a commission once. Agents bring buyers; you confirm each sale.',
+      heading: 'A sales team you pay only on sales',
+      body: 'Hi {{firstName}},\n\nStart a sales campaign for **{{listing}}**: set the commission once, and agents on e-resi see it, register their buyers and bring them to viewings.{{agents}}\n\nEvery buyer is registered before the first viewing, so nobody argues over who brought whom. You confirm each sale, and commission is only owed then.',
+      ctaLabel: 'Start a sales campaign', cooldownDays: 30, maxPerPerson: 3,
+    },
+    sample: { vars: { listing: 'Riverside Gardens', agents: ' There are 120 agents on e-resi today.' }, cta: '/dashboard/exchange/new?kind=SALES', summary: 'No sales campaign' },
+    candidates: (ctx) => ids(ctx, {
+      ...people(['DEVELOPER'], true), lastSeenAt: { gte: ago(ctx, 90) },
+      developerProfile: { exchangeCampaigns: { none: { kind: 'SALES' } }, properties: { some: { status: { in: [...LIVE_SALE] } } } },
+    }),
+    async facts(ctx, who) {
+      const dev = who.developerProfile?.id; if (!dev) return null;
+      if (await ctx.prisma.exchangeCampaign.count({ where: { developerId: dev, kind: 'SALES' } })) return null;
+      const l = await listingsOf(ctx, who);
+      if (!l.sale.length) return null;
+      const agents = await ctx.prisma.agentProfile.count();
+      return { vars: { listing: clean(l.sale[0].name), agents: agents >= 10 ? ` There are ${n(agents)} agents on e-resi today.` : '' }, cta: `${ctx.app}/dashboard/exchange/new?kind=SALES`, summary: 'No sales campaign' };
+    },
+  },
+  {
+    key: 'pro-exchange-leads', name: 'Pay only for real buyers', group: 'PRO', priority: 8.35, roles: ['DEVELOPER'], demo: 'results',
+    when: 'A developer with a live development who has never run an Exchange lead campaign.',
+    variables: [V('listing', 'one of their developments')],
+    defaults: {
+      subject: 'Advertising for {{listing}} where you pay only for real buyers',
+      preheader: 'Set a budget and a price per lead. Duplicates and fakes cost nothing.',
+      heading: 'Pay for buyers, not for clicks',
+      body: 'Hi {{firstName}},\n\nStart a lead campaign for **{{listing}}**: set a budget and what you’ll pay per lead. Partner sites and agents send you interested buyers, and you pay only for enquiries that pass our checks.\n\nDuplicates, fake numbers and people who already contacted you cost nothing, and you can dispute any lead. When the budget is used, the campaign stops on its own.',
+      ctaLabel: 'Start a lead campaign', cooldownDays: 30, maxPerPerson: 3,
+    },
+    sample: { vars: { listing: 'Riverside Gardens' }, cta: '/dashboard/exchange/new?kind=LEAD', summary: 'No lead campaign' },
+    candidates: (ctx) => ids(ctx, {
+      ...people(['DEVELOPER'], true), lastSeenAt: { gte: ago(ctx, 90) },
+      developerProfile: { exchangeCampaigns: { none: { kind: 'LEAD' } }, properties: { some: { status: { in: [...LIVE_SALE] } } } },
+    }),
+    async facts(ctx, who) {
+      const dev = who.developerProfile?.id; if (!dev) return null;
+      if (await ctx.prisma.exchangeCampaign.count({ where: { developerId: dev, kind: 'LEAD' } })) return null;
+      const l = await listingsOf(ctx, who);
+      if (!l.sale.length) return null;
+      return { vars: { listing: clean(l.sale[0].name) }, cta: `${ctx.app}/dashboard/exchange/new?kind=LEAD`, summary: 'No lead campaign' };
+    },
+  },
+  {
+    key: 'pro-exchange-partners', name: 'Shown on other property sites', group: 'PRO', priority: 8.55, roles: ['DEVELOPER'], demo: 'partners',
+    when: 'A developer with a live development and no Exchange campaign at all.',
+    variables: [V('listing', 'one of their developments')],
+    defaults: {
+      subject: 'Show {{listing}} on other property sites, automatically',
+      preheader: 'Partner sites show it with live prices and units. Enquiries come back to you.',
+      heading: 'One listing, many places',
+      body: 'Hi {{firstName}},\n\nProperty sites partnered with e-resi can show **{{listing}}** with its photos, prices and available units, taken straight from your listing, as soon as you run an Exchange campaign for it.\n\nChange a price or mark a unit sold on e-resi and it updates everywhere. Enquiries from those sites come back to your e-resi inbox.',
+      ctaLabel: 'Open Exchange', cooldownDays: 45, maxPerPerson: 2,
+    },
+    sample: { vars: { listing: 'Riverside Gardens' }, cta: '/dashboard/exchange', summary: 'No Exchange campaign' },
+    candidates: (ctx) => ids(ctx, {
+      ...people(['DEVELOPER'], true), lastSeenAt: { gte: ago(ctx, 90) },
+      developerProfile: { exchangeCampaigns: { none: {} }, properties: { some: { status: { in: [...LIVE_SALE] } } } },
+    }),
+    async facts(ctx, who) {
+      const dev = who.developerProfile?.id; if (!dev) return null;
+      if (await ctx.prisma.exchangeCampaign.count({ where: { developerId: dev } })) return null;
+      const l = await listingsOf(ctx, who);
+      if (!l.sale.length) return null;
+      return { vars: { listing: clean(l.sale[0].name) }, cta: `${ctx.app}/dashboard/exchange`, summary: 'No Exchange campaign' };
+    },
+  },
 ];
 
 export const RULE = new Map(RULES.map((r) => [r.key, r]));
@@ -947,7 +1063,7 @@ export const RULE = new Map(RULES.map((r) => [r.key, r]));
 // ─── Owners e-resi lists for (not on e-resi yet) ─────────────────────────────
 
 export interface OwnerRule {
-  key: string; kind: 'REMINDER' | 'UNFINISHED'; name: string; when: string;
+  key: string; kind: 'REMINDER' | 'UNFINISHED' | TourKind; name: string; when: string;
   variables: { name: string; about: string }[]; defaults: Copy;
 }
 const OWNER_VARS = [
@@ -974,6 +1090,97 @@ export const OWNER_RULES: OwnerRule[] = [
       subject: '{{firstName}}, {{name}} is ready for you on e-resi', preheader: '', heading: '{{name}} is waiting for you',
       body: '{{activity}}\n\nRight now our team looks after it and answers {{who}} for you. Sign up to take it over: see who is interested, reply to them yourself, and update prices, units and photos whenever you like.\n\nIt takes about two minutes, and the listing stays live exactly as it is.',
       ctaLabel: 'Sign up and manage it', cooldownDays: 10, maxPerPerson: 3,
+    },
+  },
+  // ─── The feature tour: one thing e-resi does for them per email, with a picture of it ───
+  {
+    key: 'owner-tour-website', kind: 'TOUR_WEBSITE', name: 'Tour: its own website',
+    when: 'Developers we listed for. Tour emails start 3 days after the “listed” email, one feature at a time, days apart, until they claim.',
+    variables: OWNER_VARS,
+    defaults: {
+      subject: '{{name}} already has its own website', preheader: '', heading: '{{name}} already has its own website',
+      body: 'We built {{name}} a full website on e-resi: photos, floor plans, prices, a map, and a button for buyers to book a viewing.\n\nOnce you claim it, choose from ready-made designs, change the colours and words, and give it an address of its own. No web designer and no hosting bill.',
+      ctaLabel: 'Claim {{name}}', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'owner-tour-agent-site', kind: 'TOUR_AGENT_SITE', name: 'Tour: your agency website',
+    when: 'Agencies and agents we listed for, as part of the tour.',
+    variables: OWNER_VARS,
+    defaults: {
+      subject: '{{company}}, your listings on a website of your own', preheader: '', heading: 'A website for {{company}}, ready to switch on',
+      body: 'On e-resi, {{company}} gets its own website with every home you market, {{name}} included: your logo, your colours and your reels, at an address you choose.\n\nEvery listing also gets a page you can share on WhatsApp and social media, with your contact on it.',
+      ctaLabel: 'Claim {{name}}', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'owner-tour-leads', kind: 'TOUR_LEADS', name: 'Tour: every enquiry in one place',
+    when: 'Every owner we listed for, as part of the tour.',
+    variables: OWNER_VARS,
+    defaults: {
+      subject: 'Everyone asking about {{name}}, in one place', preheader: '', heading: 'Know everyone who’s interested',
+      body: 'Visitors leave their number to see yours, so you always know who was interested. Enquiries, chats and viewing requests land in one inbox, and you get a weekly summary of views and leads.\n\n{{activity}}\n\nClaim it to see who they are and reply yourself.',
+      ctaLabel: 'See my leads', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'owner-tour-agents', kind: 'TOUR_AGENTS', name: 'Tour: agents sell it on commission',
+    when: 'Developers we listed for, as part of the tour.',
+    variables: OWNER_VARS,
+    defaults: {
+      subject: 'Let agents sell {{name}}, and pay only when they do', preheader: '', heading: 'A sales team you pay only on sales',
+      body: 'Set a commission once. Verified agents on e-resi see {{name}}, register their buyers and bring them to viewings.\n\nEvery buyer is registered before the first viewing, so nobody argues over who brought whom. You confirm each sale, and commission is only owed then.',
+      ctaLabel: 'Claim {{name}}', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'owner-tour-earn', kind: 'TOUR_EARN', name: 'Tour: earn commission on developments',
+    when: 'Agencies and agents we listed for, as part of the tour.',
+    variables: OWNER_VARS,
+    defaults: {
+      subject: 'Earn commission on developments you don’t list', preheader: '', heading: 'Sell for developers, get paid per sale',
+      body: 'Developers on e-resi post sales opportunities with a set commission for every unit you sell. Join one, register your buyer, and that buyer is protected for you.\n\nSome also pay for each verified buyer enquiry you send through your link. Earnings collect in your wallet and are paid to M-Pesa or your bank.',
+      ctaLabel: 'Claim {{name}} and start', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'owner-tour-partners', kind: 'TOUR_PARTNERS', name: 'Tour: shown on other property sites',
+    when: 'Developers we listed for, as part of the tour.',
+    variables: OWNER_VARS,
+    defaults: {
+      subject: 'Show {{name}} on other property sites, automatically', preheader: '', heading: 'One listing, many places',
+      body: 'Property sites partnered with e-resi can show {{name}} with its photos, prices and available units, taken straight from your listing.\n\nChange a price or mark a unit sold on e-resi and it updates everywhere. Enquiries from those sites come back to your e-resi inbox. Nothing to copy by hand.',
+      ctaLabel: 'Claim {{name}}', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'owner-tour-results', kind: 'TOUR_RESULTS', name: 'Tour: pay only for results',
+    when: 'Developers we listed for, as part of the tour.',
+    variables: OWNER_VARS,
+    defaults: {
+      subject: 'Advertising for {{name}} where you pay only for real buyers', preheader: '', heading: 'Pay for buyers, not for clicks',
+      body: 'Set a budget and a price per lead. Partner sites and agents send you buyers interested in {{name}}, and you pay only for enquiries that pass our checks.\n\nDuplicates, fake numbers and people who already contacted you cost nothing, and you can dispute any lead. When the budget is used, the campaign stops on its own.',
+      ctaLabel: 'Claim {{name}}', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'owner-tour-team', kind: 'TOUR_TEAM', name: 'Tour: bring your team',
+    when: 'Developers and agencies we listed for, as part of the tour.',
+    variables: OWNER_VARS,
+    defaults: {
+      subject: 'Bring your sales team to {{name}}', preheader: '', heading: 'Everyone on the team, each with their own login',
+      body: 'Invite your team by email and choose the pages each person can open: listings, enquiries, chats, viewings and reservations.\n\nYour {{who}} get faster replies, and you can see who handled what.',
+      ctaLabel: 'Claim {{name}}', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'owner-tour-reels', kind: 'TOUR_REELS', name: 'Tour: reels and the AI Advisor',
+    when: 'Every owner we listed for, as part of the tour.',
+    variables: OWNER_VARS,
+    defaults: {
+      subject: 'Short videos that sell {{name}}', preheader: '', heading: 'Reels, tours and an AI that recommends you',
+      body: 'Post reels of {{name}}: walkthroughs, views, finishes. Each reel links straight to the listing, so a viewer can enquire or book a viewing in one tap.\n\nOur AI Advisor suggests {{name}} to {{who}} whose budget, area and needs match it, and 3D and video tours let them look around before they visit.',
+      ctaLabel: 'Claim {{name}}', cooldownDays: 4, maxPerPerson: 1,
     },
   },
 ];

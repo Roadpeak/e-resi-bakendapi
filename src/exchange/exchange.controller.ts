@@ -89,6 +89,7 @@ class PartnerUpdateDto {
   @IsOptional() @IsString() @MaxLength(30) phone?: string;
   @IsOptional() @IsString() @MaxLength(2000) description?: string;
 }
+class AlertsDto { @IsBoolean() email!: boolean }
 class KeyDto { @IsOptional() @IsString() @MaxLength(60) label?: string }
 class PayoutDto { @IsOptional() @Type(() => Number) @IsNumber() @Min(1) amount?: number }
 class OppQuery {
@@ -135,6 +136,8 @@ export class ExchangeAgentController {
   constructor(private readonly x: ExchangeService) {}
 
   @Get('me') me(@CurrentUser() u: Me) { return this.x.agentPartner(u.id); }
+  @Get('alerts') alerts(@CurrentUser() u: Me) { return this.x.alerts(u.id); }
+  @Patch('alerts') setAlerts(@CurrentUser() u: Me, @Body() dto: AlertsDto) { return this.x.setAlerts(u.id, dto.email); }
   @Patch('me') async update(@CurrentUser() u: Me, @Body() dto: PartnerUpdateDto) { return this.x.updatePartner(await this.x.agentPartner(u.id), { ...dto, webhookUrl: undefined }); }
   @Get('opportunities') async list(@CurrentUser() u: Me, @Query() q: OppQuery) { return this.x.opportunities(await this.x.agentPartner(u.id), q); }
   @Get('opportunities/:id') async one(@CurrentUser() u: Me, @Param('id') id: string) { return this.x.opportunity(await this.x.agentPartner(u.id), id); }
@@ -162,6 +165,8 @@ export class ExchangePartnerController {
   }
   @Get('me') async get(@CurrentUser() u: Me) { return (await this.x.partnerOfUser(u.id)) ?? null; }
   @Post('apply') apply(@CurrentUser() u: Me, @Body() dto: ApplyDto) { return this.x.apply(u.id, dto); }
+  @Get('alerts') alerts(@CurrentUser() u: Me) { return this.x.alerts(u.id); }
+  @Patch('alerts') setAlerts(@CurrentUser() u: Me, @Body() dto: AlertsDto) { return this.x.setAlerts(u.id, dto.email); }
   @Patch('me') async update(@CurrentUser() u: Me, @Body() dto: PartnerUpdateDto) { return this.x.updatePartner(await this.me(u), dto); }
   @Get('keys') async keys(@CurrentUser() u: Me) { return this.x.keys(await this.me(u)); }
   @Post('keys') async createKey(@CurrentUser() u: Me, @Body() dto: KeyDto) { return this.x.createKey(await this.me(u), dto.label); }

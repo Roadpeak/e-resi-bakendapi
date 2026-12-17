@@ -8,6 +8,8 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { PricingService } from '../admin/pricing.service.js';
 import { InvoicesService } from '../billing/invoices.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { MailService } from '../mail/mail.service.js';
+import { renderEmail } from '../mail/templates/layout.js';
 import { acct, balance, balances, post } from './ledger.js';
 
 /** Admin settings, all changeable in Admin → Exchange. */
@@ -48,6 +50,7 @@ export class ExchangeService implements OnModuleInit {
     private readonly pricing: PricingService,
     private readonly invoices: InvoicesService,
     private readonly notifications: NotificationsService,
+    private readonly mail: MailService,
   ) {}
 
   async onModuleInit() {
@@ -244,6 +247,7 @@ export class ExchangeService implements OnModuleInit {
       if (!['DRAFT', 'PAUSED'].includes(c.status)) return c;
       const live = await this.prisma.exchangeCampaign.update({ where: { id }, data: { status: 'ACTIVE' } });
       await this.event('campaign.published', {}, id, userId);
+      void this.announce(id);
       return live;
     }
     if (c.fundedAt) return this.setStatus(userId, id, 'ACTIVE');
@@ -274,6 +278,7 @@ export class ExchangeService implements OnModuleInit {
       await tx.exchangeCampaign.update({ where: { id: c.id }, data: { fundedAt: new Date(), status: starts ? 'ACTIVE' : 'FUNDED' } });
     });
     await this.event('campaign.funded', { ref }, c.id, actorId);
+    void this.announce(c.id);
     return this.prisma.exchangeCampaign.findUnique({ where: { id: campaignId } });
   }
 
@@ -288,6 +293,7 @@ export class ExchangeService implements OnModuleInit {
     if (status === 'ACTIVE' && c.kind === 'LEAD' && (await balance(this.prisma, acct.budget(c.id))) < (c.costPerLead ?? 0)) throw new BadRequestException('The budget is used up. Top up with a new campaign.');
     const u = await this.prisma.exchangeCampaign.update({ where: { id }, data: { status } });
     await this.event('campaign.status', { from: c.status, to: status }, id, userId);
+    if (status === 'ACTIVE') void this.announce(id);
     return u;
   }
 
@@ -295,7 +301,9 @@ export class ExchangeService implements OnModuleInit {
   @Cron(CronExpression.EVERY_HOUR, { name: 'exchange-campaign-dates' })
   async campaignDates() {
     const now = new Date();
-    await this.prisma.exchangeCampaign.updateMany({ where: { status: 'FUNDED', OR: [{ startsAt: null }, { startsAt: { lte: now } }] }, data: { status: 'ACTIVE' } });
+    const starting = await this.prisma.exchangeCampaign.findMany({ where: { status: 'FUNDED', OR: [{ startsAt: null }, { startsAt: { lte: now } }] }, select: { id: true } });
+    await this.prisma.exchangeCampaign.updateMany({ where: { id: { in: starting.map((c) => c.id) } }, data: { status: 'ACTIVE' } });
+    for (const c of starting) void this.announce(c.id);
     await this.prisma.exchangeCampaign.updateMany({ where: { status: { in: ['ACTIVE', 'PAUSED', 'FUNDED'] }, endsAt: { lt: now } }, data: { status: 'COMPLETED' } });
     await this.creditReviewed().catch((e) => this.logger.error(`Crediting leads: ${(e as Error).message}`));
   }
@@ -357,6 +365,105 @@ export class ExchangeService implements OnModuleInit {
         };
       }).sort((a, b) => b.accepted + b.sales * 10 - (a.accepted + a.sales * 10)),
     };
+  }
+
+  // ─── Telling agents and partners ──────────────────────────────────────────
+
+  /**
+   * A campaign went live for the first time: every agent (or, for a campaign
+   * open to chosen partners, just those) gets a notification, and an email
+   * unless they turned opportunity emails off. Once per campaign.
+   */
+  async announce(campaignId: string) {
+    try {
+      const c = await this.prisma.exchangeCampaign.findUnique({
+        where: { id: campaignId },
+        include: {
+          property: { select: { name: true, slug: true, neighborhood: true, city: true, heroImageUrl: true, priceFrom: true, unitTypes: { select: { id: true, units: { select: { status: true } } } } } },
+          developer: { select: { companyName: true } },
+        },
+      });
+      if (!c || c.status !== 'ACTIVE') return;
+      // Claim the announcement first, so two triggers can't both send it.
+      const done = await this.prisma.exchangeEvent.findFirst({ where: { campaignId, kind: 'campaign.announced' }, select: { id: true } });
+      if (done) return;
+      await this.event('campaign.announced', {}, campaignId, null);
+
+      // Who hears about it: every agent, and approved outside partners; or only the partners it is open to.
+      const partners = await this.prisma.exchangePartner.findMany({
+        where: { status: 'APPROVED', ...(!c.openToAll && { id: { in: c.allowedPartnerIds } }) },
+        select: { userId: true, agentProfileId: true },
+      });
+      const agentUsers = c.openToAll
+        ? await this.prisma.user.findMany({ where: { role: 'AGENT', isActive: true, agentProfile: { isNot: null } }, select: { id: true } })
+        : await this.prisma.user.findMany({ where: { agentProfile: { id: { in: partners.map((p) => p.agentProfileId).filter((x): x is string => !!x) } } }, select: { id: true } });
+      const outside = partners.map((p) => p.userId).filter((x): x is string => !!x);
+      const people = await this.prisma.user.findMany({
+        where: { id: { in: [...new Set([...agentUsers.map((u) => u.id), ...outside])] }, isActive: true },
+        select: { id: true, email: true, firstName: true, role: true, exchangeAlertsOff: true },
+      });
+      const off = new Set((await this.prisma.emailSuppression.findMany({ where: { email: { in: people.map((p) => p.email.toLowerCase()) } }, select: { email: true } })).map((x) => x.email));
+
+      const p = c.property;
+      const where = [p.neighborhood, p.city].filter(Boolean).join(', ');
+      const types = c.unitTypeIds.length ? p.unitTypes.filter((t) => c.unitTypeIds.includes(t.id)) : p.unitTypes;
+      const available = types.reduce((n, t) => n + t.units.filter((u) => u.status === 'AVAILABLE').length, 0);
+      const price = c.askingPrice ?? p.priceFrom ?? 0;
+      const cash = (v: number) => `${c.currency} ${Math.round(v).toLocaleString('en-KE')}`;
+      const sales = c.kind === 'SALES';
+      const pay = sales
+        ? c.commissionType === 'PERCENT' ? `${c.commission}%` + (price ? ` (about ${cash((price * (c.commission ?? 0)) / 100)})` : '') : cash(c.commission ?? 0)
+        : cash(c.costPerLead ?? 0);
+      const title = sales ? `New: sell ${p.name} for ${pay} a sale` : `New: earn ${pay} for each buyer lead on ${p.name}`;
+      const line = sales
+        ? `${c.developer.companyName} will pay ${pay} for every unit you sell at ${p.name}${where ? ` in ${where}` : ''}. Register your buyer, and they’re yours for ${c.protectionDays} days once approved.`
+        : `${c.developer.companyName} pays ${pay} for every verified buyer enquiry about ${p.name}${where ? ` in ${where}` : ''}. Share your link; enquiries through it count on their own.`;
+
+      for (const u of people) {
+        const path = u.role === 'AGENT' ? `/agent/opportunities/${c.id}` : `/account/partner/campaigns/${c.id}`;
+        await this.notifications.createNotification(u.id, 'GENERAL', title, line, undefined, 'Exchange', path).catch(() => undefined);
+      }
+      const app = process.env.APP_URL ?? process.env.FRONTEND_URL ?? 'https://e-resi.com';
+      const hero = p.heroImageUrl && /^https:\/\//.test(p.heroImageUrl) ? p.heroImageUrl : null;
+      const mailable = people.filter((u) => !u.exchangeAlertsOff && !off.has(u.email.toLowerCase()));
+      for (const u of mailable) {
+        const path = u.role === 'AGENT' ? `/agent/opportunities/${c.id}` : `/account/partner/campaigns/${c.id}`;
+        const url = `${app}${path}`;
+        const html = renderEmail({
+          title, preheader: line, heading: sales ? `Sell ${p.name}, earn ${pay} a sale` : `Earn ${pay} per buyer lead`,
+          sub: `Hi ${u.firstName || 'there'},`, badge: { icon: sales ? 'partner' : 'message' },
+          top: { label: 'Open e-resi', url: app }, hero: hero ? { url: hero, href: url } : null,
+          blocks: [
+            { type: 'text', text: line },
+            { type: 'stats', rows: sales ? [
+              { icon: 'card', value: pay, label: 'per sale', url },
+              ...(available ? [{ icon: 'home' as const, value: String(available), label: `unit${available === 1 ? '' : 's'} available`, url }] : []),
+              { icon: 'lock', value: `${c.protectionDays} days`, label: 'buyer protection', url },
+            ] : [
+              { icon: 'card', value: pay, label: 'per accepted lead', url },
+              { icon: 'clock', value: c.endsAt ? c.endsAt.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : 'Open', label: c.endsAt ? 'last day' : 'until the budget is used', url },
+            ] },
+            { type: 'callout', tone: 'info', text: sales ? 'You only earn on sales the developer confirms. Register each buyer before their first viewing.' : 'Leads need the person’s consent. Duplicates and people the developer already knows are not paid.' },
+          ],
+          cta: { label: 'See the opportunity', url },
+          footer: { why: 'You’re getting this because you sell homes on e-resi. Turn these emails off on your Opportunities page.', unsubscribe: `${app}${u.role === 'AGENT' ? '/agent/opportunities' : '/account/partner'}?alerts=off`, unsubscribeLabel: 'Turn off opportunity emails' },
+        });
+        await this.mail.sendPrepared({ to: u.email, subject: title, html, text: `${title}\n\n${line}\n\nSee the opportunity: ${url}` }).catch((e) => this.logger.warn(`Opportunity email to ${u.id}: ${(e as Error).message}`));
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      await this.event('campaign.announced_sent', { notified: people.length, emailed: mailable.length }, campaignId, null);
+    } catch (e) {
+      this.logger.error(`Announcing ${campaignId}: ${(e as Error).message}`);
+    }
+  }
+
+  async alerts(userId: string) {
+    const u = await this.prisma.user.findUnique({ where: { id: userId }, select: { exchangeAlertsOff: true } });
+    return { email: !u?.exchangeAlertsOff };
+  }
+  async setAlerts(userId: string, email: boolean) {
+    await this.prisma.user.update({ where: { id: userId }, data: { exchangeAlertsOff: !email } });
+    return { email };
   }
 
   // ─── Opportunities, for partners ──────────────────────────────────────────
@@ -970,6 +1077,7 @@ export class ExchangeService implements OnModuleInit {
   async adminCampaignStatus(adminId: string, id: string, status: 'ACTIVE' | 'PAUSED' | 'ARCHIVED') {
     const c = await this.prisma.exchangeCampaign.update({ where: { id }, data: { status } });
     await this.event('campaign.status', { to: status, by: 'admin' }, id, adminId);
+    if (status === 'ACTIVE') void this.announce(id);
     return c;
   }
 

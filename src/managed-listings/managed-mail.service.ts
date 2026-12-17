@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { demoUrl, OWNER_AUTO_KINDS, TOUR, TOUR_START_DAYS, type TourKind } from './claim-tour.js';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
@@ -15,9 +16,9 @@ const LEAD_EMAILS_PER_DAY = 5;
 const DAY = 86_400_000;
 const LIVE_PROPERTY = ['ACTIVE', 'OFF_PLAN', 'SOLD_OUT'];
 
-export type OwnerEmailKind = 'LISTED' | 'WEEKLY' | 'MILESTONE' | 'LEAD' | 'VIEWER' | 'REMINDER' | 'UNFINISHED';
-export type ClaimKind = 'REMINDER' | 'UNFINISHED';
-export interface ClaimCopy { subject: string; heading: string; body: string; cooldownDays: number; maxPerPerson: number | null }
+export type ClaimKind = 'REMINDER' | 'UNFINISHED' | TourKind;
+export type OwnerEmailKind = 'LISTED' | 'WEEKLY' | 'MILESTONE' | 'LEAD' | 'VIEWER' | ClaimKind;
+export interface ClaimCopy { subject: string; heading: string; body: string; ctaLabel?: string | null; cooldownDays: number; maxPerPerson: number | null }
 export type LeadKind = 'INQUIRY' | 'BOOKING' | 'CHAT' | 'VIEWER';
 
 const INCLUDE = {
@@ -99,7 +100,7 @@ export class ManagedMailService {
   // ─── Sending ──────────────────────────────────────────────────────────────
 
   /** What an owner email shows: words, numbers, the claim button and the way to stop them. */
-  private params(m: ManagedRow, p: { heading: string; paragraphs: string[]; stats?: ListingStats }) {
+  private params(m: ManagedRow, p: { heading: string; paragraphs: string[]; stats?: ListingStats; image?: string; ctaLabel?: string }) {
     const rent = !!m.rentListing;
     const first = m.contactName?.trim().split(/\s+/)[0] ?? m.ownerName;
     const claim = this.claimUrl(m);
@@ -109,14 +110,14 @@ export class ManagedMailService {
       heading: p.heading,
       greeting: `Hi ${first},`,
       paragraphs: p.paragraphs,
-      imageUrl: hero && /^https:\/\//.test(hero) ? hero : null,
+      imageUrl: p.image ?? (hero && /^https:\/\//.test(hero) ? hero : null),
       stats: p.stats && [
         { label: 'Views', value: n(p.stats.views) },
         { label: 'Visitors', value: n(p.stats.visitors) },
         { label: 'Enquiries', value: n(p.stats.enquiries) },
         { label: 'Viewing requests', value: n(p.stats.viewings) },
       ],
-      cta: { label: 'Sign up and manage it', url: claim },
+      cta: { label: p.ctaLabel || 'Sign up and manage it', url: claim },
       secondaryCta: { label: `See the ${rent ? 'rental' : 'property'} on e-resi`, url: this.publicUrl(m) },
       footnote: `You're getting this because the e-resi team listed ${this.nameOf(m)} with you as the contact. `
         + 'If that is a mistake, contact us on e-resi.com and we will correct it.',
@@ -125,7 +126,7 @@ export class ManagedMailService {
   }
 
   private async send(m: ManagedRow, kind: OwnerEmailKind, p: {
-    subject: string; heading: string; paragraphs: string[]; stats?: ListingStats;
+    subject: string; heading: string; paragraphs: string[]; stats?: ListingStats; image?: string; ctaLabel?: string;
   }): Promise<boolean> {
     const params = this.params(m, p);
     const ok = await this.mail.sendListingUpdate(m.email!, p.subject, params);
@@ -302,6 +303,16 @@ export class ManagedMailService {
       const k = m.email!.toLowerCase(); const t = m.emails[0]?.createdAt.getTime() ?? 0;
       if (t > (lastTo.get(k) ?? 0)) lastTo.set(k, t);
     }
+    // Tour emails already sent to each address, whichever listing they were about.
+    const tours = new Map<string, { kinds: Set<string>; last: number }>();
+    for (const m of rows) {
+      const k = m.email!.toLowerCase();
+      for (const e of m.emails) {
+        if (!e.kind.startsWith('TOUR_')) continue;
+        const t = tours.get(k) ?? { kinds: new Set<string>(), last: 0 };
+        t.kinds.add(e.kind); t.last = Math.max(t.last, e.createdAt.getTime()); tours.set(k, t);
+      }
+    }
     const queued = new Set<string>();
     for (const m of rows) {
       if (!this.isLive(m)) continue;
@@ -319,6 +330,12 @@ export class ManagedMailService {
       const opened = m.openedAt?.getTime() ?? 0;
       if (opened && now - opened >= DAY && now - opened <= 30 * DAY && fits('UNFINISHED')) kinds.push('UNFINISHED');
       const listed = m.listedEmailAt!.getTime();
+      // The feature tour: the next one this owner hasn't had (about any of their listings), days apart.
+      if (now - listed >= TOUR_START_DAYS * DAY) {
+        const had = tours.get(address);
+        const step = TOUR.find((t) => (t.owners as readonly string[]).includes(m.ownerKind) && (m.rentListing ? t.rent : t.sale) && rules[t.kind] && !had?.kinds.has(t.kind));
+        if (step && now - (had?.last ?? 0) >= rules[step.kind]!.cooldownDays * DAY) kinds.push(step.kind);
+      }
       const lastNudge = m.emails.find((e) => e.kind === 'REMINDER' || e.kind === 'LISTED')?.createdAt.getTime() ?? listed;
       const cooldown = (rules.REMINDER?.cooldownDays ?? 10) * DAY;
       if (now - listed >= 7 * DAY && now - lastNudge >= Math.min(cooldown, 7 * DAY) && now - opened >= 3 * DAY && fits('REMINDER')) kinds.push('REMINDER');
@@ -332,15 +349,19 @@ export class ManagedMailService {
     const m = await this.load(id);
     if (!m || !this.canEmail(m) || !this.isLive(m)) return false;
     const { stats, active, vars } = await this.claimVars(m);
+    const step = TOUR.find((t) => t.kind === kind);
     return this.send(m, kind, {
       subject: this.fillCopy(copy.subject, vars), heading: this.fillCopy(copy.heading, vars),
       paragraphs: this.fillCopy(copy.body, vars).split(/\n{2,}/).map((x) => x.trim()).filter(Boolean),
-      ...(active && { stats }),
+      // A tour email shows the feature, not the numbers.
+      ...(step ? { image: demoUrl(step.demo) } : active && { stats }),
+      ...(copy.ctaLabel && { ctaLabel: this.fillCopy(copy.ctaLabel, vars) }),
     });
   }
 
   /** The email as one owner would get it, for the admin preview; an example when there are none. */
-  async previewClaimReminder(copy: Pick<ClaimCopy, 'subject' | 'heading' | 'body'>, id?: string) {
+  async previewClaimReminder(copy: Pick<ClaimCopy, 'subject' | 'heading' | 'body' | 'ctaLabel'>, id?: string, kind?: ClaimKind) {
+    const step = TOUR.find((t) => t.kind === kind);
     const m = id ? await this.load(id) : await this.prisma.managedListing.findFirst({ where: { status: 'MANAGED', listedEmailAt: { not: null } }, include: INCLUDE, orderBy: { listedEmailAt: 'asc' } });
     const example = { name: 'Riverside Gardens', firstName: 'Amina', company: 'Amina Homes', who: 'buyers', since: '3 weeks', views: '312', activity: 'Since we listed it 3 weeks ago, it has had 312 views, 4 enquiries and 2 viewing requests.' };
     const sample: ListingStats = { views: 312, visitors: 205, enquiries: 4, viewings: 2, contactTaps: 9 };
@@ -349,8 +370,9 @@ export class ManagedMailService {
         real: false, name: 'Riverside Gardens (example)', subject: this.fillCopy(copy.subject, example),
         html: renderListingUpdate({
           heading: this.fillCopy(copy.heading, example), greeting: 'Hi Amina,', paragraphs: this.fillCopy(copy.body, example).split(/\n{2,}/),
-          imageUrl: null, stats: [{ label: 'Views', value: '312' }, { label: 'Visitors', value: '205' }, { label: 'Enquiries', value: '4' }, { label: 'Viewing requests', value: '2' }],
-          cta: { label: 'Sign up and manage it', url: `${this.appUrl}/claim/example` }, secondaryCta: { label: 'See the property on e-resi', url: this.appUrl },
+          imageUrl: step ? demoUrl(step.demo) : null,
+          stats: step ? undefined : [{ label: 'Views', value: '312' }, { label: 'Visitors', value: '205' }, { label: 'Enquiries', value: '4' }, { label: 'Viewing requests', value: '2' }],
+          cta: { label: copy.ctaLabel ? this.fillCopy(copy.ctaLabel, example) : 'Sign up and manage it', url: `${this.appUrl}/claim/example` }, secondaryCta: { label: 'See the property on e-resi', url: this.appUrl },
           footnote: 'You’re getting this because the e-resi team listed Riverside Gardens with you as the contact.', unsubscribeUrl: '#',
         }),
         sample,
@@ -359,7 +381,11 @@ export class ManagedMailService {
     const { stats, active, vars } = await this.claimVars(m);
     return {
       real: true, name: `${this.nameOf(m)} (${m.ownerName})`, subject: this.fillCopy(copy.subject, vars),
-      html: renderListingUpdate(this.params(m, { heading: this.fillCopy(copy.heading, vars), paragraphs: this.fillCopy(copy.body, vars).split(/\n{2,}/).filter(Boolean), ...(active && { stats }) })),
+      html: renderListingUpdate(this.params(m, {
+        heading: this.fillCopy(copy.heading, vars), paragraphs: this.fillCopy(copy.body, vars).split(/\n{2,}/).filter(Boolean),
+        ...(step ? { image: demoUrl(step.demo) } : active && { stats }),
+        ...(copy.ctaLabel && { ctaLabel: this.fillCopy(copy.ctaLabel, vars) }),
+      })),
     };
   }
 
@@ -379,7 +405,7 @@ export class ManagedMailService {
   /** Recent reminders, for the admin log. */
   async claimLog(take = 30) {
     const rows = await this.prisma.managedListingEmail.findMany({
-      where: { kind: { in: ['REMINDER', 'UNFINISHED'] } }, orderBy: { createdAt: 'desc' }, take,
+      where: { kind: { in: OWNER_AUTO_KINDS } }, orderBy: { createdAt: 'desc' }, take,
       include: { listing: { include: INCLUDE } },
     });
     return rows.map((r) => ({ id: r.id, kind: r.kind, subject: r.subject, ok: r.ok, at: r.createdAt, listingId: r.listingId, name: this.nameOf(r.listing), owner: r.listing.ownerName, claimed: r.listing.status !== 'MANAGED' }));

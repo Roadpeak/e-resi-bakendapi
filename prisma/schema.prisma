@@ -326,6 +326,8 @@ model User {
   /// Last time they used e-resi signed in (login or a session refresh). Drives
   /// "we haven't seen you" emails; lastLoginAt alone misses people who stay signed in.
   lastSeenAt          DateTime?
+  /// Turned off "new Exchange opportunity" emails (in-app notices still show).
+  exchangeAlertsOff   Boolean          @default(false)
   createdAt           DateTime         @default(now())
   updatedAt           DateTime         @updatedAt
 
