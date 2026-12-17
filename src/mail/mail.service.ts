@@ -6,7 +6,7 @@ import {
   renderDocument, renderDocumentText, renderListingUpdate, renderListingUpdateText, renderNotice,
   type DocumentParams, type ListingUpdateParams,
 } from './templates/document.js';
-import { renderEmail } from './templates/layout.js';
+import { renderEmail, type Icon } from './templates/layout.js';
 
 export interface MailAttachment {
   filename: string;
@@ -147,8 +147,8 @@ export class MailService {
         subject: 'Verify your e-resi email address',
         html: renderEmail({
           title: 'Verify your e-resi email address', preheader: 'One tap and your account is ready.',
-          heading: 'Confirm your email', sub: 'Welcome to e-resi 👋 One tap and your account is ready.',
-          badge: { icon: '✉️' }, blocks: [{ type: 'text', text: 'The link works for 24 hours.' }],
+          heading: 'Confirm your email', sub: 'Welcome to e-resi. One tap and your account is ready.',
+          badge: { icon: 'mail' }, blocks: [{ type: 'text', text: 'The link works for 24 hours.' }],
           cta: { label: 'Verify my email', url: link },
           secondary: { label: 'Or open this link', url: link },
           footer: { why: 'You’re getting this because this email was used to sign up on e-resi. If that wasn’t you, ignore it.' },
@@ -172,7 +172,7 @@ export class MailService {
         html: renderEmail({
           title: `${code} is your e-resi verification code`, preheader: 'Your code expires in 15 minutes.',
           heading: 'Your verification code', sub: 'Enter this code to verify your e-resi account.',
-          badge: { icon: '🔐' }, blocks: [{ type: 'code', value: code, note: 'It expires in 15 minutes.' }],
+          badge: { icon: 'lock' }, blocks: [{ type: 'code', value: code, note: 'It expires in 15 minutes.' }],
           footer: { why: 'If you didn’t ask for this code, you can safely ignore this email.' },
         }),
       });
@@ -195,7 +195,7 @@ export class MailService {
         html: renderEmail({
           title: 'Reset your e-resi password', preheader: 'This link expires in 1 hour.',
           heading: 'Reset your password', sub: 'Tap the button to choose a new password. The link expires in 1 hour.',
-          badge: { icon: '🔑' }, cta: { label: 'Choose a new password', url: link },
+          badge: { icon: 'key' }, cta: { label: 'Choose a new password', url: link },
           secondary: { label: 'Or open this link', url: link },
           blocks: [{ type: 'callout', tone: 'info', text: 'e-resi will never ask for your password by email, phone or WhatsApp.' }],
           footer: { why: 'If you didn’t ask to reset your password, you can ignore this email; your password won’t change.' },
@@ -247,7 +247,7 @@ export class MailService {
     heading: string,
     body: string,
     cta?: { label: string; url: string },
-    look?: { icon?: string; count?: number | null },
+    look?: { icon?: Icon; count?: number | null },
   ): Promise<boolean> {
     try {
       await this.dispatch({

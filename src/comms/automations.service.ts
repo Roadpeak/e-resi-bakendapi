@@ -4,15 +4,16 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { MailService } from '../mail/mail.service.js';
 import { CommsService } from './comms.service.js';
 import { fill, linksIn, renderCampaign, type EmailParts } from './render.js';
+import type { Icon } from '../mail/templates/layout.js';
 
-/** The emoji in each automatic email's bubble. */
-const RULE_ICON: Record<string, string> = {
-  'pro-waiting-enquiries': '💬', 'pro-finish-verification': '✅', 'pro-first-listing': '🏡', 'pro-away': '🔔', 'pro-weekly-wins': '👀',
-  'pro-post-more': '📸', 'pro-reels-listing': '🎬', 'pro-refresh-listing': '📝', 'pro-feature-team': '👥', 'pro-feature-website': '🌐',
-  'pro-feature-open-to-agents': '🤝', 'pro-feature-own-address': '🔗', 'pro-feature-developments': '🏗️', 'pro-site-intro': '🌐',
-  'pro-site-save-money': '💡', 'pro-site-templates': '🎨', 'pro-site-agent-listing-domain': '🔗', 'pro-site-agent-template': '🎨',
-  'pro-site-agent-domain': '🔗', 'seeker-saved-news': '🏗️', 'seeker-new-homes': '🏡', 'seeker-saved-follow-up': '💭',
-  'seeker-come-back': '👋', 'seeker-getting-started': '✨', 'owner-claim-unfinished': '🔑', 'owner-claim-reminder': '🔑',
+/** The line icon in each automatic email's bubble. */
+const RULE_ICON: Record<string, Icon> = {
+  'pro-waiting-enquiries': 'message', 'pro-finish-verification': 'verified', 'pro-first-listing': 'home', 'pro-away': 'bell', 'pro-weekly-wins': 'chart',
+  'pro-post-more': 'camera', 'pro-reels-listing': 'video', 'pro-refresh-listing': 'refresh', 'pro-feature-team': 'team', 'pro-feature-website': 'globe',
+  'pro-feature-open-to-agents': 'partner', 'pro-feature-own-address': 'link', 'pro-feature-developments': 'building', 'pro-site-intro': 'globe',
+  'pro-site-save-money': 'idea', 'pro-site-templates': 'palette', 'pro-site-agent-listing-domain': 'link', 'pro-site-agent-template': 'palette',
+  'pro-site-agent-domain': 'link', 'seeker-saved-news': 'progress', 'seeker-new-homes': 'home', 'seeker-saved-follow-up': 'heart',
+  'seeker-come-back': 'search', 'seeker-getting-started': 'compass', 'owner-claim-unfinished': 'key', 'owner-claim-reminder': 'key',
 };
 import { OWNER_RULE, OWNER_RULES, RULE, RULES, type Copy, type Ctx, type Facts, type Rule, type Who } from './automation-rules.js';
 import { NotificationsService } from '../notifications/notifications.service.js';

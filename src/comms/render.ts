@@ -7,8 +7,8 @@
 export interface EmailParts {
   subject: string; preheader?: string | null; heading: string; body: string;
   ctaLabel?: string | null; ctaUrl?: string | null; imageUrl?: string | null;
-  /** The emoji in the bubble beside the heading, and a red count on it. Picked from the words when left out. */
-  icon?: string | null; count?: number | null;
+  /** The line icon in the bubble beside the heading, and a red count on it. Picked from the words when left out. */
+  icon?: Icon | null; count?: number | null;
 }
 export interface Person {
   firstName?: string | null; name?: string | null; company?: string | null; email: string;
@@ -16,7 +16,7 @@ export interface Person {
   vars?: Record<string, string>;
 }
 
-import { C, FONT, renderEmail } from '../mail/templates/layout.js';
+import { C, FONT, renderEmail, type Icon } from '../mail/templates/layout.js';
 import { iconFor } from '../mail/templates/document.js';
 
 const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -50,7 +50,7 @@ function blocks(body: string, track: (url: string) => string) {
     const p = `${FONT}font-size:16px;line-height:1.6;color:${C.text};`;
     if (text.length) out.push(`<p style="margin:0 0 16px;${p}">${text.map((l) => inline(l, track)).join('<br>')}</p>`);
     // List items as soft rounded rows, like the rest of the e-resi emails.
-    if (items.length) out.push(items.map((l) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 8px;background:${C.tile};border-radius:14px;"><tr><td width="28" valign="top" style="padding:13px 0 13px 16px;${FONT}font-size:16px;color:${C.red};">&#9679;</td><td style="padding:12px 16px 12px 4px;${p}">${inline(l.replace(/^\s*[-•*]\s+/, ''), track)}</td></tr></table>`).join('') + '<div style="height:8px;"></div>');
+    if (items.length) out.push(items.map((l) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 8px;background:${C.tile};border-radius:14px;"><tr><td width="28" valign="top" style="padding:13px 0 13px 16px;${FONT}font-size:10px;line-height:26px;color:${C.ink};">&#9679;</td><td style="padding:12px 16px 12px 4px;${p}">${inline(l.replace(/^\s*[-•*]\s+/, ''), track)}</td></tr></table>`).join('') + '<div style="height:8px;"></div>');
   }
   return out.join('');
 }

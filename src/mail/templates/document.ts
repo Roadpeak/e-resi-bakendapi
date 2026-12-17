@@ -7,7 +7,7 @@
  * older than the rest of the codebase.
  */
 
-import { renderEmail } from './layout.js';
+import { renderEmail, type Icon } from './layout.js';
 
 const INK = '#202124';
 const MUTED = '#5f6368';
@@ -266,17 +266,16 @@ export function renderDocumentText(p: DocumentParams): string {
   ].filter(Boolean).join('\n');
 }
 
-/** An emoji for a notice from what it is about, so each one has its icon bubble. */
-export function iconFor(text: string) {
+/** A line icon for a notice from what it is about, so each one has its icon bubble. */
+export function iconFor(text: string): Icon {
   const t = text.toLowerCase();
-  const pick: [RegExp, string][] = [
-    [/payment|paid|charge|invoice|receipt|card|m-pesa|refund|billing|fee/, '💳'], [/enquir|message|chat|repl/, '💬'],
-    [/welcome|is now an? |account is now|role/, '🎉'], [/viewing|booking|booked|appointment/, '📅'], [/verif|approved|badge|check/, '✅'],
-    [/reel|video/, '🎬'], [/tour|3d|vr/, '🥽'], [/password|sign[- ]?in|security|code/, '🔐'],
-    [/website|domain|site/, '🌐'], [/agent|partner/, '🤝'], [/listing|home|property|development|rental|unit/, '🏡'],
-    [/reserv/, '📝'], [/declin|reject|removed|paused|suspend|fail/, '⚠️'],
+  const pick: [RegExp, Icon][] = [
+    [/declin|reject|removed|paused|suspend|fail/, 'alert'], [/payment|paid|charge|invoice|receipt|card|m-pesa|refund|billing|fee/, 'card'],
+    [/enquir|message|chat|repl/, 'message'], [/welcome|is now an? |account is now|role/, 'user'], [/viewing|booking|booked|appointment/, 'calendar'],
+    [/verif|approved|badge|check/, 'verified'], [/reel|video/, 'video'], [/tour|3d|vr/, 'tour'], [/password|sign[- ]?in|security|code/, 'lock'],
+    [/website|domain|site/, 'globe'], [/agent|partner/, 'partner'], [/reserv/, 'reserve'], [/listing|home|property|development|rental|unit/, 'home'],
   ];
-  return pick.find(([re]) => re.test(t))?.[1] ?? '🔔';
+  return pick.find(([re]) => re.test(t))?.[1] ?? 'bell';
 }
 
 /** A transactional note in the shared e-resi look. */
@@ -286,7 +285,7 @@ export function renderNotice(p: {
   callout?: { tone: 'info' | 'warn' | 'danger'; text: string };
   cta?: { label: string; url: string };
   footnote?: string;
-  icon?: string;
+  icon?: Icon;
   count?: number | null;
   sub?: string | null;
 }): string {
@@ -320,17 +319,17 @@ export interface ListingUpdateParams {
   unsubscribeUrl: string;
 }
 
-const STAT_ICON: [RegExp, string][] = [[/viewing|book/i, '📅'], [/view|visit|seen/i, '👀'], [/enquir|lead|message/i, '💬'], [/save|like/i, '❤️'], [/call|whatsapp|phone/i, '📞'], [/reserv/i, '📝']];
+const STAT_ICON: [RegExp, Icon][] = [[/viewing|book/i, 'calendar'], [/view|visit|seen/i, 'eye'], [/enquir|lead|message/i, 'message'], [/save|like/i, 'heart'], [/call|whatsapp|phone/i, 'phone'], [/reserv/i, 'reserve']];
 
 /** Email to the owner of a listing the e-resi team runs for them. */
 export function renderListingUpdate(p: ListingUpdateParams): string {
   return renderEmail({
     title: p.heading, preheader: p.paragraphs[0] ?? '', heading: p.heading, sub: p.greeting,
-    badge: { icon: '🏡' },
+    badge: { icon: 'home' },
     top: { label: 'Open e-resi', url: p.cta.url },
     hero: p.imageUrl ? { url: p.imageUrl, href: p.cta.url } : null,
     blocks: [
-      ...(p.stats?.length ? [{ type: 'stats' as const, rows: p.stats.map((st) => ({ icon: STAT_ICON.find(([re]) => re.test(st.label))?.[1] ?? '✨', value: st.value, label: st.label.toLowerCase(), url: p.cta.url })) }] : []),
+      ...(p.stats?.length ? [{ type: 'stats' as const, rows: p.stats.map((st) => ({ icon: STAT_ICON.find(([re]) => re.test(st.label))?.[1] ?? 'chart', value: st.value, label: st.label.toLowerCase(), url: p.cta.url })) }] : []),
       { type: 'text' as const, text: p.paragraphs.join('\n\n') },
     ],
     cta: p.cta, secondary: p.secondaryCta ?? null,

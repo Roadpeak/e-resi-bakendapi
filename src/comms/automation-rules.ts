@@ -252,7 +252,7 @@ export const RULES: Rule[] = [
     when: 'Someone enquired about their listing over a day ago and hasn’t had a reply.',
     variables: [V('waiting', '“3 people”'), V('names', '“Wanjiru, Brian and 1 other”'), V('oldest', 'how long the first has waited')],
     defaults: {
-      subject: '{{firstName}}, {{waiting}} are waiting to hear from you 💬',
+      subject: '{{firstName}}, {{waiting}} are waiting to hear from you',
       preheader: 'A quick reply is often what turns an enquiry into a viewing.',
       heading: '{{names}} asked about your homes',
       body: 'Hi {{firstName}},\n\n{{waiting}} reached out about your listings on e-resi and haven’t had an answer yet. The first one has been waiting {{oldest}}.\n\nPeople usually ask a few places at once, so whoever answers first tends to get the viewing. A short reply is enough to keep them with you.',
@@ -373,7 +373,7 @@ export const RULES: Rule[] = [
     when: 'Their listings were opened 20+ times in the last 7 days.',
     variables: [V('views', 'views this week'), V('change', 'how that compares with the week before, when it’s better'), V('top', 'their most-viewed listing'), V('topViews', 'its views')],
     defaults: {
-      subject: 'Your listings were seen {{views}} times this week 👀',
+      subject: 'Your listings were seen {{views}} times this week',
       preheader: 'Here’s how your week went on e-resi.',
       heading: '{{views}} views this week',
       body: 'Hi {{firstName}},\n\nPeople opened your listings **{{views}} times** in the last 7 days{{change}}. **{{top}}** led the way with {{topViews}} views.\n\nWhile people are looking, it’s a good time to add your next listing or a short reel, so there’s more of yours for them to find.',
@@ -446,7 +446,7 @@ export const RULES: Rule[] = [
     when: 'They have a live listing with no reel linked to it (whether or not they have posted reels before).',
     variables: [V('top', 'a listing with no reel'), V('others', 'how many more listings have no reel, in a sentence')],
     defaults: {
-      subject: 'Post a reel of {{top}} so buyers find it 🎬',
+      subject: 'Post a reel of {{top}} so buyers find it',
       preheader: 'Film it on your phone, link {{top}} to it, and it shows in the feed buyers scroll.',
       heading: '{{top}} needs a reel',
       body: 'Hi {{firstName}},\n\n**{{top}}** doesn’t have a reel yet. Reels are short videos of a home, and they play in the e-resi feed where buyers and tenants scroll through homes every day.\n\nFilm 30 to 45 seconds on your phone: the entrance, the living room, the view, the kitchen. When you post it, **choose {{top}} as the home it shows**. Then everyone who watches can tap straight through to the listing, and the reel brings it in front of people browsing who would never have searched for it.{{others}}',
@@ -752,7 +752,7 @@ export const RULES: Rule[] = [
     when: 'An agent whose website has been on for 2+ weeks, still on the standard design, with no other design unlocked.',
     variables: [V('address', 'their website address'), V('designs', 'how many designs they can pick from')],
     defaults: {
-      subject: 'Your website could look like this 🎨',
+      subject: 'Your website could look like this',
       preheader: 'New designs for {{address}}, previewed with your own listings.',
       heading: 'Try a new design for your website',
       body: 'Hi {{firstName}},\n\nYour website at **{{address}}** is still on the standard design. There are {{designs}} to choose from, and you can preview any of them with your own listings, photo and colours before switching.\n\nA fresh look is a good reason to share your link again on WhatsApp and social media.',
@@ -802,7 +802,7 @@ export const RULES: Rule[] = [
     when: 'A development they saved posted building progress since they last visited.',
     variables: [V('listing', 'the home they saved'), V('update', 'the progress update’s title'), V('percent', 'how far along it is, in a sentence')],
     defaults: {
-      subject: 'New progress at {{listing}} 🏗️',
+      subject: 'New progress at {{listing}}',
       preheader: 'A home you saved has an update.',
       heading: '{{listing}} has moved on',
       body: 'Hi {{firstName}},\n\nYou saved **{{listing}}**, and there’s news since you last looked: **{{update}}**. {{percent}}\n\nSee the latest photos, and if it’s still on your list, book a viewing or ask the team a question from the page.',
@@ -833,7 +833,7 @@ export const RULES: Rule[] = [
     when: `They haven’t been on e-resi for ${AWAY_DAYS}+ days and new homes went up since, picked from the areas they looked at.`,
     variables: [V('daysAway', 'how long they’ve been away'), V('newCount', '“12 new homes”'), V('areaLine', 'a line about the areas they looked at, when it fits'), V('homes', 'a list of up to 3 homes with links'), V('kind', '“homes for sale”, “homes to rent”…')],
     defaults: {
-      subject: '{{firstName}}, {{newCount}} since you last looked 🏡',
+      subject: '{{firstName}}, {{newCount}} since you last looked',
       preheader: 'Fresh listings, picked for you.',
       heading: 'New on e-resi since you were here',
       body: 'Hi {{firstName}},\n\nIt’s been {{daysAway}} since your last visit, and {{newCount}} have gone up on e-resi since then{{areaLine}}. A few we think you’ll like:\n\n{{homes}}\n\nSave the ones you like, and we’ll keep you posted on them.',
@@ -865,7 +865,7 @@ export const RULES: Rule[] = [
     when: 'They saved a home 3+ days ago but haven’t asked about it or booked a viewing.',
     variables: [V('listing', 'the home they saved'), V('savedAgo', 'how long ago they saved it'), V('others', 'a line about their other saved homes')],
     defaults: {
-      subject: 'Still thinking about {{listing}}? 💭',
+      subject: 'Still thinking about {{listing}}?',
       preheader: 'Book a viewing or ask a question, it’s free.',
       heading: '{{listing}} is still on your list',
       body: 'Hi {{firstName}},\n\nYou saved **{{listing}}** {{savedAgo}} ago.{{others}} If it’s still on your mind, the next step is easy: take the tour again, ask the team a question, or book a viewing at a time that suits you.\n\nAsking costs nothing and there’s no obligation.',
@@ -896,7 +896,7 @@ export const RULES: Rule[] = [
     when: `They haven’t been on e-resi for ${AWAY_DAYS}+ days (sent when there’s nothing newer to tell them).`,
     variables: [V('daysAway', 'how long they’ve been away'), V('tip', 'a tip for their role'), V('kind', '“homes for sale”, “homes to rent”…'), V('liveCount', 'how many homes are on e-resi now, in a sentence')],
     defaults: {
-      subject: 'Your next home could be one tap away, {{firstName}} ✨',
+      subject: 'Your next home could be one tap away, {{firstName}}',
       preheader: 'Pick up where you left off.',
       heading: 'Come back and have a look',
       body: 'Hi {{firstName}},\n\nIt’s been {{daysAway}} since you were on e-resi. {{liveCount}}\n\n{{tip}}',

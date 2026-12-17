@@ -4,9 +4,16 @@
  * homes, one full-width button, and a quiet footer.
  *
  * Tables and inline styles only: Gmail drops <style> in many places, Outlook
- * draws with Word, and neither knows flex or grid. Emojis stand in for icons
- * because remote images are often blocked and SVG rarely shows.
+ * draws with Word, and neither knows flex or grid. Icons are the site's line
+ * icons as small PNGs (public/email/icons on the web app), since SVG rarely shows.
  */
+
+export const ICONS = ['bell', 'message', 'calendar', 'verified', 'video', 'tour', 'lock', 'key', 'mail', 'user', 'globe', 'partner', 'home', 'reserve', 'alert', 'card', 'eye', 'phone', 'heart', 'camera', 'team', 'link', 'building', 'palette', 'idea', 'progress', 'clock', 'compass', 'search', 'chart', 'refresh', 'sparkle'] as const;
+export type Icon = (typeof ICONS)[number];
+const ICON_BASE = 'https://e-resi.com/email/icons';
+/** A line icon; `muted` is the grey version. */
+export const icon = (name: string, size: number, muted = false) =>
+  `<img src="${ICON_BASE}/${(ICONS as readonly string[]).includes(name) ? name : 'bell'}${muted ? '-muted' : ''}.png" width="${size}" height="${size}" alt="" style="display:block;width:${size}px;height:${size}px;border:0;">`;
 
 export const C = {
   ink: '#111214', text: '#2b2c31', muted: '#6b6c72', faint: '#9a9ba1',
@@ -24,7 +31,7 @@ export type Block =
   | { type: 'text'; text: string }
   | { type: 'image'; url: string; alt?: string; href?: string }
   /** Rounded rows: an icon, a big number, what it counts, and where it goes. */
-  | { type: 'stats'; rows: { icon: string; value: string; label: string; url?: string }[] }
+  | { type: 'stats'; rows: { icon: Icon; value: string; label: string; url?: string }[] }
   /** A list like job alerts: a picture, a linked title, a line under it and a tag. */
   | { type: 'items'; items: { title: string; url: string; meta?: string; tag?: string; image?: string | null }[] }
   | { type: 'code'; value: string; note?: string }
@@ -38,8 +45,8 @@ export interface Email {
   heading: string;
   /** A short grey line under the heading. */
   sub?: string | null;
-  /** The bubble beside the heading: an emoji, and a red count on it. */
-  badge?: { icon: string; count?: number | null } | null;
+  /** The bubble beside the heading: a line icon, and a red count on it. */
+  badge?: { icon: Icon; count?: number | null } | null;
   /** A small grey button top right, e.g. "Open e-resi". */
   top?: { label: string; url: string } | null;
   hero?: { url: string; href?: string | null } | null;
@@ -90,7 +97,7 @@ function block(b: Block): string {
     case 'stats':
       return b.rows.map((r) => {
         const inner = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${C.tile};border-radius:18px;"><tr>
-<td width="44" style="padding:18px 0 18px 20px;${FONT}font-size:26px;line-height:1;">${r.icon}</td>
+<td width="44" style="padding:18px 0 18px 20px;">${icon(r.icon, 24)}</td>
 <td style="padding:18px 8px;${FONT}color:${C.ink};"><span style="font-size:30px;font-weight:800;letter-spacing:-0.5px;">${esc(r.value)}</span> <span style="font-size:16px;color:${C.text};">${esc(r.label)}</span></td>
 ${r.url ? `<td width="34" align="right" style="padding:18px 20px 18px 0;${FONT}font-size:26px;color:${C.faint};">&rsaquo;</td>` : ''}
 </tr></table>`;
@@ -117,7 +124,7 @@ export function renderEmail(e: Email): string {
   const badge = e.badge
     ? `<td width="92" align="right" valign="top" style="padding-left:12px;">
 <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-<td width="72" height="72" align="center" valign="middle" style="width:72px;height:72px;background:${C.tile};border-radius:36px;${FONT}font-size:32px;line-height:72px;">${e.badge.icon}</td>
+<td width="72" height="72" align="center" valign="middle" style="width:72px;height:72px;background:${C.tile};border-radius:36px;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td>${icon(e.badge.icon, 30)}</td></tr></table></td>
 ${e.badge.count ? `<td valign="top" style="padding:0;"><div style="margin-left:-22px;background:${C.red};color:#ffffff;border:3px solid #ffffff;border-radius:14px;min-width:16px;padding:1px 6px;${FONT}font-size:13px;font-weight:700;line-height:18px;text-align:center;">${e.badge.count > 99 ? '99+' : e.badge.count}</div></td>` : ''}
 </tr></table></td>`
     : '';
