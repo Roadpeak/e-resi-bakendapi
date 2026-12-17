@@ -33,6 +33,9 @@ export class FeedQueryDto {
   @ApiPropertyOptional({ description: 'Lowest listing price, in shillings' }) @IsOptional() @Type(() => Number) @IsNumber() @Min(0) minPrice?: number;
   @ApiPropertyOptional({ description: 'Highest listing price, in shillings' }) @IsOptional() @Type(() => Number) @IsNumber() @Min(0) maxPrice?: number;
   @ApiPropertyOptional({ description: 'Show this reel first' }) @IsOptional() @IsString() start?: string;
+  @ApiPropertyOptional({ description: 'Only reels showing all of these, separated by | (pool|gym)' }) @IsOptional() @IsString() @MaxLength(200) features?: string;
+  @ApiPropertyOptional({ description: 'Areas to lean towards (a smart-journey brief), separated by |' }) @IsOptional() @IsString() @MaxLength(600) preferAreas?: string;
+  @ApiPropertyOptional({ description: 'A budget to lean towards, in shillings' }) @IsOptional() @Type(() => Number) @IsNumber() @Min(0) preferMax?: number;
   @ApiPropertyOptional({ description: 'Anonymous visitor id, for personalising signed-out feeds' }) @IsOptional() @IsString() @MaxLength(64) visitorId?: string;
   @ApiPropertyOptional() @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
   @ApiPropertyOptional() @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(30) limit?: number;

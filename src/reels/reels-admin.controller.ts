@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { AuditService } from '../admin/audit.service.js';
@@ -13,6 +13,10 @@ import { ReelsService } from './reels.service.js';
 @Controller('admin/reels')
 export class ReelsAdminController {
   constructor(private readonly reels: ReelsService, private readonly audit: AuditService) {}
+
+  /** Works out what every reel shows again; AI looks at the ones it hasn't seen yet. */
+  @Post('retag')
+  retag() { return this.reels.retagAll(); }
 
   @Get()
   list(@Query() q: AdminReelsQueryDto) { return this.reels.adminList(q.status, q.q, q.page ?? 1); }

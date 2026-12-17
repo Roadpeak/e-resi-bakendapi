@@ -22,6 +22,15 @@ export type View =
     partner: { ref: string; kind: 'agent' | 'developer'; title: string; verified: boolean; reasons: string[]; area?: string | null } | null;
   }
   | {
+    kind: 'compare';
+    items: {
+      ref: string; url: string; name: string; image: string | null; area: string | null; price: string | null; rent: boolean;
+      bedrooms: string | null; stage: string | null; tours: string[]; features: number; verified: boolean | null;
+      scores: Partial<Record<Factor, number>>;
+    }[];
+    factors: { key: Factor; label: string }[];
+  }
+  | {
     kind: 'listing';
     ref: string; url: string; name: string; area: string | null; price: string | null; rent: boolean;
     stage: string | null; completion: string | null; tours: string[]; by: string | null;
@@ -115,6 +124,7 @@ const MatchInput = z.object({
   household: z.enum(['single', 'couple', 'family']).optional(),
   limit: z.number().int().min(1).max(5).optional(),
 });
+const CompareInput = z.object({ refs: z.array(z.string().regex(/^(home|rental):[A-Za-z0-9_-]+$/)).min(2).max(4) });
 const PartnerInput = z.object({
   area: z.string().max(60).optional(),
   deal: z.enum(['buy', 'rent']).optional(),
@@ -221,6 +231,12 @@ export const TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', properties: { area: { type: 'string' } }, required: ['area'] },
   },
   {
+    name: 'compare_listings',
+    description: 'Compares two to four listings side by side (refs like "home:slug" or "rental:slug"): price, area, bedrooms, stage, tours, features, verification, and how their areas score for security, roads and lighting, amenities and quiet. The chat draws the comparison; summarise the trade-offs in a few lines.',
+    eager_input_streaming: true,
+    input_schema: { type: 'object', properties: { refs: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 4 } }, required: ['refs'] },
+  },
+  {
     name: 'recommend_partner',
     description: 'Finds the best agent and, for buyers, the best developer to help in an area, judged by trust (verified by e-resi, reviews), experience (years, deals, completed projects) and fit (live listings in that area and budget). Returns the reasons for each.',
     eager_input_streaming: true,
@@ -244,10 +260,11 @@ export const TOOL_LABEL: Record<string, string> = {
   match_neighbourhoods: 'Scoring neighbourhoods for you…',
   neighbourhood_profile: 'Reading the neighbourhood…',
   recommend_partner: 'Finding the right agent and developer…',
+  compare_listings: 'Comparing them side by side…',
 };
 /** Tools whose results the chat draws as a picture, and the thinking animation each gets. */
 export const TOOL_STAGE: Record<string, 'journey' | 'area' | 'partner' | 'listing'> = {
-  listing_details: 'listing', match_neighbourhoods: 'journey', neighbourhood_profile: 'area', recommend_partner: 'partner',
+  listing_details: 'listing', compare_listings: 'listing', match_neighbourhoods: 'journey', neighbourhood_profile: 'area', recommend_partner: 'partner',
 };
 
 export interface ToolOutcome { content: string; cards: Card[]; error?: boolean; view?: View }
@@ -269,6 +286,7 @@ export class AdvisorTools {
         case 'match_neighbourhoods': return await this.match(MatchInput.parse(input));
         case 'neighbourhood_profile': return await this.profile(AreaInput.parse(input));
         case 'recommend_partner': return await this.partner(PartnerInput.parse(input));
+        case 'compare_listings': return await this.compare(CompareInput.parse(input));
         default: return { content: `Unknown tool ${name}`, cards: [], error: true };
       }
     } catch (e) {
@@ -755,6 +773,60 @@ export class AdvisorTools {
         })),
         note: 'Ranked by trust (verification, reviews), experience and fit (live listings in the area). Suggest the person meets them and checks references.',
       }),
+    };
+  }
+
+  private async compare({ refs }: z.infer<typeof CompareInput>): Promise<ToolOutcome> {
+    const keys: Factor[] = ['security', 'roads', 'amenities', 'environment', 'schools'];
+    const items: Extract<View, { kind: 'compare' }>['items'] = [];
+    const cards: Card[] = [];
+    for (const ref of [...new Set(refs)]) {
+      const [kind, slug] = ref.split(':');
+      if (kind === 'home') {
+        const p = await this.prisma.property.findFirst({
+          where: { slug, ...LIVE_SALE },
+          select: { slug: true, name: true, neighborhood: true, city: true, heroImageUrl: true, priceFrom: true, priceTo: true, currency: true, status: true, completionDate: true,
+            has3DTour: true, hasVRTour: true, hasCinematicTour: true, features: true, unitFeatures: true,
+            unitTypes: { select: { bedrooms: true } }, developer: { select: { kybStatus: true, badgeRemovedAt: true } } },
+        });
+        if (!p) continue;
+        const beds = p.unitTypes.map((u) => u.bedrooms);
+        const place = findPlace(p.neighborhood ?? '');
+        items.push({
+          ref, url: `${this.app}/${p.slug}`, name: p.name, image: p.heroImageUrl, area: [p.neighborhood, p.city].filter(Boolean).join(', ') || null,
+          price: range(p.priceFrom, p.priceTo, p.currency), rent: false,
+          bedrooms: beds.length ? (Math.min(...beds) === Math.max(...beds) ? `${Math.min(...beds)} bed` : `${Math.min(...beds)}–${Math.max(...beds)} bed`) : null,
+          stage: stageOf(p.status, p.completionDate) === 'off-plan' ? `Off-plan${p.completionDate ? ` · ${p.completionDate.toISOString().slice(0, 7)}` : ''}` : 'Ready',
+          tours: [p.has3DTour && '3D', p.hasVRTour && 'VR', p.hasCinematicTour && 'Film'].filter((x): x is string => !!x),
+          features: new Set([...p.features, ...p.unitFeatures]).size,
+          verified: p.developer ? p.developer.kybStatus === 'APPROVED' && !p.developer.badgeRemovedAt : null,
+          scores: place ? Object.fromEntries(keys.map((k) => [k, place.scores[k as keyof typeof place.scores]])) : {},
+        });
+        cards.push(this.homeCard(p));
+      } else {
+        const r = await this.prisma.rentListing.findFirst({
+          where: { slug, ...LIVE_RENT },
+          select: { slug: true, name: true, neighborhood: true, city: true, heroImageUrl: true, priceFrom: true, priceTo: true, currency: true, features: true, furnishing: true,
+            rentUnits: { select: { bedrooms: true } } },
+        });
+        if (!r) continue;
+        const beds = r.rentUnits.map((u) => u.bedrooms);
+        const place = findPlace(r.neighborhood ?? '');
+        items.push({
+          ref, url: `${this.app}/rent/${r.slug}`, name: r.name, image: r.heroImageUrl, area: [r.neighborhood, r.city].filter(Boolean).join(', ') || null,
+          price: r.priceFrom ? `${money(r.priceFrom, r.currency)} / month` : null, rent: true,
+          bedrooms: beds.length ? (Math.min(...beds) === Math.max(...beds) ? `${Math.min(...beds)} bed` : `${Math.min(...beds)}–${Math.max(...beds)} bed`) : null,
+          stage: r.furnishing === 'UNFURNISHED' ? 'Unfurnished' : 'Furnished', tours: [], features: r.features.length, verified: null,
+          scores: place ? Object.fromEntries(keys.map((k) => [k, place.scores[k as keyof typeof place.scores]])) : {},
+        });
+        cards.push({ ref, kind: 'rental', title: r.name, subtitle: [r.neighborhood, r.city].filter(Boolean).join(', '), price: r.priceFrom ? `${money(r.priceFrom, r.currency)} / month` : null, image: r.heroImageUrl, url: `${this.app}/rent/${r.slug}` });
+      }
+    }
+    if (items.length < 2) return { content: 'Fewer than two of those listings are live, so there is nothing to compare.', cards, error: true };
+    const view: View = { kind: 'compare', items, factors: keys.map((key) => ({ key, label: FACTOR_LABEL[key] })) };
+    return {
+      cards, view,
+      content: JSON.stringify({ note: 'Area scores are e-resi’s general guide. The chat shows the comparison table; give the main trade-offs, not every number.', listings: items.map(({ image: _i, url: _u, ...x }) => x) }),
     };
   }
 }

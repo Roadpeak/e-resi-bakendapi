@@ -17,6 +17,7 @@ class AskDto {
   @IsOptional() @IsString() @MaxLength(64) secret?: string;
   @IsOptional() @IsString() @MaxLength(200) page?: string;
   @IsOptional() @IsString() @Matches(/^(home|rental):[A-Za-z0-9_-]{1,160}$/) about?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(4) @Matches(/^(home|rental):[A-Za-z0-9_-]{1,160}$/, { each: true }) compare?: string[];
 }
 class GuideDto { @IsString() @MinLength(200) @MaxLength(200_000) body!: string }
 class BudgetDto { @IsNumber() @Min(1) @Max(100_000) budgetUsd!: number }
@@ -44,6 +45,11 @@ function ipOf(req: Request) {
 @Controller('advisor')
 export class AdvisorController {
   constructor(private readonly advisor: AdvisorService) {}
+
+  /** A typed reels search ("2 bed in Kilimani under 15M with a pool") as filters. No AI, no history. */
+  @Public() @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Get('parse')
+  parse(@Query('q') q = '') { return this.advisor.parse(String(q).slice(0, 300)); }
 
   @Public() @Get('status')
   status() { return this.advisor.status(); }

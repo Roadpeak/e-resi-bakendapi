@@ -180,7 +180,7 @@ export class AdvisorService {
    * an answer, streams it, then saves the turn. Never throws once streaming
    * has begun; problems become an `error` event.
    */
-  async ask(who: Who, input: { conversationId?: string; secret?: string; message: string; page?: string; about?: string }, emit: Emit, signal: AbortSignal) {
+  async ask(who: Who, input: { conversationId?: string; secret?: string; message: string; page?: string; about?: string; compare?: string[] }, emit: Emit, signal: AbortSignal) {
     const text = input.message.trim();
     if (!text) throw new BadRequestException('Ask a question');
     const vk = this.visitorKey(who.ip);
@@ -209,6 +209,7 @@ export class AdvisorService {
     const context = [
       input.about && /^(home|rental):[A-Za-z0-9_-]+$/.test(input.about) ? `The visitor is looking at ${input.about}. Use listing_details with that ref if their question is about it.` : null,
       !history.length && who.firstName ? `The visitor is signed in as ${who.firstName}.` : null,
+      input.compare?.length ? `Compare these with compare_listings: ${input.compare.slice(0, 4).join(', ')}.` : null,
     ].filter(Boolean).join(' ');
     const turnMessages: Msg[] = [{ role: 'user', content: context ? `${text}\n\n(${context})` : text }];
     const guide = (await this.guide()).body;
@@ -294,7 +295,7 @@ export class AdvisorService {
     // No AI answer (switched off, out of credit, a failure): answer from the data room instead.
     if (outcome === 'skipped' || (!signal.aborted && outcome !== 'cancelled' && outcome !== 'refused' && !(outcome === 'ok' && answer.trim()))) {
       if (outcome !== 'skipped') emit({ type: 'reset' });
-      await this.basicTurn({ conv, who, vk, text, about: input.about, history, transcript, failure: outcome === 'error' ? failure : null, usage, usedTools }, emit);
+      await this.basicTurn({ conv, who, vk, text, about: input.about, compare: input.compare, history, transcript, failure: outcome === 'error' ? failure : null, usage, usedTools }, emit);
       return;
     }
 
@@ -328,17 +329,17 @@ export class AdvisorService {
 
   /** Answers one question from the data room, the guide and plain searches, and saves it like any other. */
   private async basicTurn(t: {
-    conv: { id: string }; who: Who; vk: string; text: string; about?: string; history: Msg[]; transcript: TranscriptEntry[];
+    conv: { id: string }; who: Who; vk: string; text: string; about?: string; compare?: string[]; history: Msg[]; transcript: TranscriptEntry[];
     failure: string | null; usage: { input: number; output: number; cacheRead: number; cacheWrite: number }; usedTools: string[];
   }, emit: Emit) {
-    const stage = await this.basic.stage(t.text).catch(() => null);
+    const stage = t.compare?.length ? 'listing' : await this.basic.stage(t.text).catch(() => null);
     emit({ type: 'status', text: stage === 'journey' ? 'Scoring neighbourhoods for you…' : stage === 'area' ? 'Reading the neighbourhood…' : stage === 'partner' ? 'Finding the right agent and developer…' : stage === 'listing' ? 'Opening the residence…' : 'Looking that up…', ...(stage && { stage }) });
     const previous = [...t.transcript].reverse().find((e) => e.role === 'assistant' && e.filters)?.filters;
     const answers = await this.answers();
     const guide = (await this.guide()).body;
     let reply;
     try {
-      reply = await this.basic.reply(t.text, { answers: answers.filter((a) => a.enabled), guide, previous, about: t.about });
+      reply = await this.basic.reply(t.text, { answers: answers.filter((a) => a.enabled), guide, previous, about: t.about, compare: t.compare });
     } catch (e) {
       this.logger.error(`Basic advisor failed: ${(e as Error).message}`);
       emit({ type: 'error', code: 'failed', message: 'Something went wrong on our side. Please ask again.' });
@@ -420,6 +421,12 @@ export class AdvisorService {
     await this.prisma.advisorTurn.updateMany({ where: { id: { in: ids }, outcome: 'unanswered' }, data: { outcome: 'answered_later' } });
     return { ok: true };
   }
+  /** A typed reels search turned into filters, plus the features it names. */
+  async parse(q: string) {
+    const { tagsFrom } = await import('../reels/reel-smarts.js');
+    return { ...(await this.basic.parse(q)), features: tagsFrom([q]) };
+  }
+
   /** Tries the data room on a question without saving anything. */
   async tryBasic(question: string) {
     const answers = (await this.answers()).filter((a) => a.enabled);

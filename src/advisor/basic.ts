@@ -235,13 +235,20 @@ export class BasicAdvisor {
 
   // ─── Answering ────────────────────────────────────────────────────────────
 
+  /** A typed search turned into filters, for the reels feed. */
+  async parse(text: string) {
+    const r = await this.read(text);
+    return { deal: r.f.deal ?? null, areas: r.f.areas ?? [], min: r.f.min ?? null, max: r.f.max ?? null, bedrooms: r.f.bedrooms ?? null, kind: r.f.kind ?? null };
+  }
+
   /** Which thinking animation suits a question, before it is answered. */
   async stage(question: string): Promise<Stage> {
     const r = await this.read(question);
     return r.journey ? 'journey' : r.areaQ ? 'area' : r.partnerQ ? 'partner' : !r.partnerQ && (await this.namedListing(r.text)) ? 'listing' : null;
   }
 
-  async reply(question: string, ctx: { answers: AnswerDoc[]; guide: string; previous?: Filters; about?: string }): Promise<BasicReply> {
+  async reply(question: string, ctx: { answers: AnswerDoc[]; guide: string; previous?: Filters; about?: string; compare?: string[] }): Promise<BasicReply> {
+    if (ctx.compare && ctx.compare.length >= 2) return this.compare(ctx.compare);
     const r = await this.read(question);
     if (r.greeting) return { text: GREETING, cards: [], matched: 'greeting', answered: true };
     if (r.thanks) return { text: 'You’re welcome! 😊 Ask me anything else about homes or property in Kenya.', cards: [], matched: 'thanks', answered: true };
@@ -306,6 +313,25 @@ export class BasicAdvisor {
     return {
       text: `Here are your best fits${v.brief.work ? ` for working in ${v.brief.work}` : ''} 🏡✨\n\n${lines.join('\n')}${partner}\n\nScores are e-resi’s general guide to each area and commutes are rough rush-hour estimates. Visit at rush hour and at night before you decide.${ask}`,
       cards: res.cards, matched: 'journey', answered: true, view: v, filters: { ...f, areas: [v.areas[0].name] },
+    };
+  }
+
+  private async compare(refs: string[]): Promise<BasicReply> {
+    const res = await this.tools.run('compare_listings', { refs: refs.slice(0, 4) });
+    const v = res.view;
+    if (res.error || !v || v.kind !== 'compare') return { text: 'I couldn’t compare those: fewer than two of them are still live on e-resi.', cards: res.cards, matched: 'compare', answered: true };
+    const num = (p: string | null) => { const m = p?.match(/([\d.]+)\s*([MK])?/); return m ? Number(m[1]) * (m[2] === 'M' ? 1e6 : m[2] === 'K' ? 1e3 : 1) : Infinity; };
+    const cheapest = [...v.items].sort((a, b) => num(a.price) - num(b.price))[0];
+    const safest = [...v.items].filter((i) => i.scores.security !== undefined).sort((a, b) => (b.scores.security ?? 0) - (a.scores.security ?? 0))[0];
+    const tours = [...v.items].sort((a, b) => b.tours.length - a.tours.length)[0];
+    const lines = [
+      cheapest?.price ? `- **${cheapest.name}** starts lowest, at ${cheapest.price}.` : null,
+      safest && safest !== cheapest ? `- **${safest.name}** is in the area that scores best for security${safest.area ? ` (${safest.area.split(',')[0]})` : ''}.` : null,
+      tours?.tours.length ? `- **${tours.name}** has the most tours (${tours.tours.join(', ')}), so you can see more before visiting.` : null,
+    ].filter(Boolean);
+    return {
+      text: `Here they are side by side 👇\n\n${lines.join('\n')}\n\nOpen any of them to take the tour or book a viewing.`,
+      cards: res.cards, matched: 'compare', answered: true, view: v,
     };
   }
 

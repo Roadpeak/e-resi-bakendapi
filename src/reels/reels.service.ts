@@ -1,8 +1,11 @@
 import {
   BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, OnModuleInit,
 } from '@nestjs/common';
+import Anthropic from '@anthropic-ai/sdk';
+import { ConfigService } from '@nestjs/config';
+import { answerFor, coach, reasonFor, tagsFrom, tagWithVision, TAGS, type ListingFacts } from './reel-smarts.js';
 import { createHash } from 'node:crypto';
-import type { Invoice, Prisma, PropertyCategory } from '@prisma/client';
+import { Prisma, type Invoice, type PropertyCategory } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PricingService } from '../admin/pricing.service.js';
 import { InvoicesService } from '../billing/invoices.service.js';
@@ -27,8 +30,8 @@ type Viewer = { userId?: string | null; visitorId?: string | null };
 const OWNER_SELECT = {
   agent: { select: { id: true, displayName: true, photoUrl: true, logoUrl: true, kind: true, kybStatus: true, badgeRemovedAt: true } },
   developer: { select: { id: true, companyName: true, logoUrl: true, kybStatus: true, badgeRemovedAt: true } },
-  property: { select: { id: true, slug: true, name: true, priceFrom: true, currency: true, heroImageUrl: true } },
-  rentListing: { select: { id: true, slug: true, name: true, priceFrom: true, currency: true, heroImageUrl: true } },
+  property: { select: { id: true, slug: true, name: true, priceFrom: true, currency: true, heroImageUrl: true, neighborhood: true, city: true } },
+  rentListing: { select: { id: true, slug: true, name: true, priceFrom: true, currency: true, heroImageUrl: true, neighborhood: true, city: true } },
 } as const;
 
 /** Just enough to narrow reels down by place and price. */
@@ -50,7 +53,14 @@ export class ReelsService implements OnModuleInit {
     private readonly invoices: InvoicesService,
     private readonly notifications: NotificationsService,
     private readonly fx: ExchangeRateService,
-  ) {}
+    config: ConfigService,
+  ) {
+    const key = config.get<string>('ANTHROPIC_API_KEY');
+    this.ai = key ? new Anthropic({ apiKey: key }) : null;
+  }
+  private readonly ai: Anthropic | null;
+  /** Set when the AI refused (no credit…): tagging waits before trying again. */
+  private aiPausedUntil = 0;
 
   async onModuleInit() {
     for (const s of SETTINGS) {
@@ -187,7 +197,7 @@ export class ReelsService implements OnModuleInit {
     const st = await this.state(userId);
     if (!st.unlocked) throw new ForbiddenException('Unlock property reels to start posting');
     const link = await this.resolveLink(userId, dto.propertyId, dto.rentListingId);
-    return this.prisma.reel.create({
+    const created = await this.prisma.reel.create({
       data: {
         ownerUserId: userId,
         ...(o.kind === 'AGENT' ? { agentId: o.id } : { developerId: o.id }),
@@ -205,6 +215,8 @@ export class ReelsService implements OnModuleInit {
         deal: link?.deal ?? null,
       },
     });
+    void this.retag(created.id, true).catch((e) => this.logger.warn(`Tagging reel ${created.id}: ${(e as Error).message}`));
+    return created;
   }
 
   private async ownReel(userId: string, id: string) {
@@ -227,7 +239,90 @@ export class ReelsService implements OnModuleInit {
       data.deal = link?.deal ?? null;
       if (link) { data.city = link.city; data.neighborhood = link.neighborhood; data.category = link.category; }
     }
-    return this.prisma.reel.update({ where: { id }, data });
+    const updated = await this.prisma.reel.update({ where: { id }, data });
+    void this.retag(id, false).catch((e) => this.logger.warn(`Tagging reel ${id}: ${(e as Error).message}`));
+    return updated;
+  }
+
+  // ─── What a reel shows ────────────────────────────────────────────────────
+
+  /** The listing a reel shows, as the facts quick answers and the coach use. */
+  private async listingFacts(r: { propertyId: string | null; rentListingId: string | null }): Promise<(ListingFacts & { features: string[] }) | null> {
+    const kes = (v: number | null | undefined, cur: string) => (v ? `${cur} ${v >= 1e6 ? `${Number((v / 1e6).toFixed(1))}M` : v >= 1e4 ? `${Math.round(v / 1e3)}K` : v.toLocaleString('en-US')}` : null);
+    if (r.propertyId) {
+      const p = await this.prisma.property.findUnique({
+        where: { id: r.propertyId },
+        select: { name: true, slug: true, neighborhood: true, city: true, priceFrom: true, currency: true, status: true, completionDate: true, features: true, unitFeatures: true,
+          unitTypes: { select: { name: true, priceFrom: true, availableCount: true }, orderBy: { bedrooms: 'asc' } } },
+      });
+      if (!p) return null;
+      return {
+        name: p.name, href: `/${p.slug}`, area: [p.neighborhood, p.city].filter(Boolean).join(', ') || null, price: kes(p.priceFrom, p.currency) && `from ${kes(p.priceFrom, p.currency)}`, rent: false,
+        units: p.unitTypes.map((u) => ({ name: u.name, price: kes(u.priceFrom, p.currency), available: u.availableCount })),
+        completion: p.completionDate?.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }) ?? null, offPlan: p.status === 'OFF_PLAN' || (!!p.completionDate && p.completionDate > new Date()),
+        features: [...p.features, ...p.unitFeatures],
+      };
+    }
+    if (r.rentListingId) {
+      const x = await this.prisma.rentListing.findUnique({
+        where: { id: r.rentListingId },
+        select: { name: true, slug: true, neighborhood: true, city: true, priceFrom: true, currency: true, features: true, furnishing: true,
+          rentUnits: { select: { label: true, bedrooms: true, pricePerMonth: true, available: true } } },
+      });
+      if (!x) return null;
+      return {
+        name: x.name, href: `/rent/${x.slug}`, area: [x.neighborhood, x.city].filter(Boolean).join(', ') || null, price: kes(x.priceFrom, x.currency) && `${kes(x.priceFrom, x.currency)} a month`, rent: true,
+        units: x.rentUnits.map((u) => ({ name: `${u.bedrooms}-bed ${u.label}`, price: kes(u.pricePerMonth, x.currency), available: u.available })),
+        completion: null, offPlan: false, features: [...x.features, x.furnishing === 'UNFURNISHED' ? '' : x.furnishing.toLowerCase()],
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Works out what a reel shows: from its listing and caption always, and
+   * from the video itself when AI is available and hasn't looked yet.
+   */
+  async retag(id: string, withVision: boolean) {
+    const r = await this.prisma.reel.findUnique({ where: { id }, select: { id: true, caption: true, videoUrl: true, durationSec: true, trimStartSec: true, propertyId: true, rentListingId: true, aiTaggedAt: true, tags: true } });
+    if (!r) return;
+    const facts = await this.listingFacts(r);
+    const base = tagsFrom([r.caption, ...(facts?.features ?? [])]);
+    let seen: { tags: string[]; moments: { tag: string; sec: number }[] } | null = null;
+    if (withVision && !r.aiTaggedAt && this.ai && Date.now() > this.aiPausedUntil) {
+      try { seen = await tagWithVision(this.ai, deliveryUrl(r.videoUrl), r.durationSec, r.videoUrl.includes('res.cloudinary.com') ? 0 : r.trimStartSec ?? 0); }
+      catch (e) {
+        this.aiPausedUntil = Date.now() + 30 * 60_000;
+        this.logger.warn(`AI tagging paused: ${(e as Error).message.slice(0, 160)}`);
+      }
+    }
+    await this.prisma.reel.update({
+      where: { id },
+      data: {
+        tags: [...new Set([...base, ...(seen?.tags ?? []), ...r.tags.filter((t) => !(t in TAGS))])],
+        ...(seen && { moments: seen.moments as unknown as Prisma.InputJsonValue, aiTaggedAt: new Date() }),
+      },
+    });
+  }
+
+  /** Tags every reel again; AI looks at the ones it hasn't seen. For admins, after AI is switched on. */
+  async retagAll() {
+    const rows = await this.prisma.reel.findMany({ where: { status: { not: 'REMOVED' } }, select: { id: true }, orderBy: { createdAt: 'desc' }, take: 500 });
+    let done = 0;
+    for (const r of rows) { await this.retag(r.id, true).catch(() => undefined); done += 1; }
+    return { tagged: done, ai: !!this.ai && Date.now() > this.aiPausedUntil };
+  }
+
+  /** Advice on the owner's own reel, and a caption to start from. */
+  async coach(userId: string, id: string) {
+    const r = await this.ownReel(userId, id);
+    const facts = await this.listingFacts(r);
+    const mine = await this.prisma.reel.aggregate({ where: { ownerUserId: userId, status: 'PUBLISHED' }, _avg: { viewCount: true } });
+    return coach({
+      caption: r.caption, durationSec: r.durationSec, linked: !!(r.propertyId || r.rentListingId), listing: facts, tags: r.tags,
+      views: r.viewCount, likes: r.likeCount, comments: r.commentCount, ageDays: (Date.now() - r.createdAt.getTime()) / 86_400_000,
+      status: r.status, averageViews: mine._avg.viewCount ?? 0,
+    });
   }
 
   async remove(userId: string, id: string) {
@@ -263,7 +358,9 @@ export class ReelsService implements OnModuleInit {
       ...(q.agentId && { agentId: q.agentId }),
       ...(q.developerId && { developerId: q.developerId }),
       ...(q.only && { deal: q.only }),
+      ...(q.features && { tags: { hasEvery: q.features.split('|').map((f) => f.trim()).filter(Boolean).slice(0, 6) } }),
     };
+    const preferAreas = (q.preferAreas ?? '').split('|').map((a) => a.trim().toLowerCase()).filter(Boolean);
     const areas = q.areas?.split('|').map((a) => a.trim()).filter(Boolean);
     if (areas?.length || q.minPrice !== undefined || q.maxPrice !== undefined) {
       const [rows, rates] = await Promise.all([this.prisma.reel.findMany({ where, select: FILTER_SELECT }), this.fx.shillingRates()]);
@@ -285,7 +382,11 @@ export class ReelsService implements OnModuleInit {
       const interest = 2.5 * profile.score('n', r.neighborhood) + 1.5 * profile.score('c', r.city)
         + profile.score('k', r.category) + profile.score('d', r.deal) + 1.5 * profile.score('o', owner);
       const context = q.deal && r.deal === q.deal ? 2 : 0;
-      let score = fresh + engage + interest + context + 0.6 * jitter(`${r.id}:${key}:${day}`);
+      // A smart-journey brief: lean towards their best-fit areas and budget.
+      const area = (r.property?.neighborhood ?? r.rentListing?.neighborhood ?? r.neighborhood ?? '').toLowerCase();
+      const priceNow = r.property?.priceFrom ?? r.rentListing?.priceFrom ?? null;
+      const prefer = (area && preferAreas.some((a) => area.includes(a) || a.includes(area)) ? 3 : 0) + (q.preferMax && priceNow && priceNow <= q.preferMax ? 1.5 : 0);
+      let score = fresh + engage + interest + context + prefer + 0.6 * jitter(`${r.id}:${key}:${day}`);
       if (profile.liked.has(r.id)) score *= 0.5;
       else if (profile.seen.has(r.id)) score *= 0.35;
       return { r, score, owner };
@@ -308,8 +409,19 @@ export class ReelsService implements OnModuleInit {
     const likedIds = viewer.userId
       ? new Set((await this.prisma.reelLike.findMany({ where: { userId: viewer.userId, reelId: { in: page.map((r) => r.id) } }, select: { reelId: true } })).map((l) => l.reelId))
       : new Set<string>();
+    const features = q.features?.split('|').filter(Boolean) ?? [];
     return {
-      items: page.map((r) => ({ ...this.shape(r, likedIds.has(r.id)) })),
+      items: page.map((r) => {
+        const area = r.property?.neighborhood ?? r.rentListing?.neighborhood ?? r.neighborhood ?? r.city;
+        const owner = r.agent?.displayName ?? r.developer?.companyName ?? null;
+        const reason = reasonFor({
+          area, price: r.property?.priceFrom ?? r.rentListing?.priceFrom ?? null, ageDays: (now - r.createdAt.getTime()) / 86_400_000,
+          likes: r.likeCount, views: r.viewCount, preferAreas: q.preferAreas?.split('|').filter(Boolean) ?? [], preferMax: q.preferMax, owner,
+          interest: { area: profile.score('n', r.neighborhood), owner: profile.score('o', r.agentId ?? r.developerId) },
+          filtered: !!(areas?.length || q.minPrice !== undefined || q.maxPrice !== undefined), features,
+        });
+        return { ...this.shape(r, likedIds.has(r.id)), reason };
+      }),
       nextOffset: offset + limit < ranked.length ? offset + limit : null,
       total: ranked.length,
     };
@@ -394,6 +506,7 @@ export class ReelsService implements OnModuleInit {
       city: r.city, neighborhood: r.neighborhood, status: r.status, removedReason: r.removedReason,
       likeCount: r.likeCount, commentCount: r.commentCount, viewCount: r.viewCount,
       createdAt: r.createdAt, likedByMe, link, owner,
+      tags: r.tags, moments: (r.moments as { tag: string; sec: number }[] | null) ?? [],
     };
   }
 
@@ -441,7 +554,7 @@ export class ReelsService implements OnModuleInit {
     const r = await this.prisma.reel.findUnique({
       where: { id },
       select: {
-        ownerUserId: true,
+        ownerUserId: true, propertyId: true, rentListingId: true,
         agent: { select: { displayName: true, photoUrl: true, logoUrl: true } },
         developer: { select: { companyName: true, logoUrl: true } },
       },
@@ -470,9 +583,15 @@ export class ReelsService implements OnModuleInit {
       mine: !!viewerUserId && c.userId === viewerUserId,
       };
     };
+    // Common questions (price, where, sizes, when) get an answer from the listing until the owner replies.
+    const facts = rows.length ? await this.listingFacts(r) : null;
     return {
       canReply: !!viewerUserId && viewerUserId === r.ownerUserId,
-      items: rows.map((c) => ({ ...shapeC(c), replies: c.replies.map(shapeC) })),
+      items: rows.map((c) => {
+        const replies = c.replies.map(shapeC);
+        const ownerReplied = replies.some((x) => x.byOwner);
+        return { ...shapeC(c), replies, answer: c.userId !== r.ownerUserId && !ownerReplied ? answerFor(c.body, facts) : null };
+      }),
     };
   }
 

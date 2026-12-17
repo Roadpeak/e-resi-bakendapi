@@ -39,6 +39,11 @@ export class ReelsController {
   @ApiBearerAuth()
   mine(@CurrentUser() user: { id: string }) { return this.reels.mine(user.id); }
 
+  @Get('me/:id/coach')
+  @Roles(UserRole.AGENT, UserRole.DEVELOPER)
+  @ApiBearerAuth()
+  coach(@CurrentUser() user: { id: string }, @Param('id') id: string) { return this.reels.coach(user.id, id); }
+
   @Post()
   @Roles(UserRole.AGENT, UserRole.DEVELOPER)
   @ApiBearerAuth()

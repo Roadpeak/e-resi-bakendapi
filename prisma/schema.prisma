@@ -3053,6 +3053,11 @@ model Reel {
   likeCount     Int               @default(0)
   commentCount  Int               @default(0)
   viewCount     Int               @default(0)
+  /// What the reel shows (pool, kitchen, city view…): from the listing and caption, and from the video when AI tagging runs.
+  tags          String[]          @default([])
+  /// Where each thing appears: [{ tag, sec }], from AI tagging.
+  moments       Json?
+  aiTaggedAt    DateTime?
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @updatedAt
 
@@ -3064,6 +3069,7 @@ model Reel {
   @@index([agentId])
   @@index([developerId])
   @@index([ownerUserId])
+  @@index([tags], type: Gin)
 }
 
 model ReelLike {
