@@ -22,6 +22,14 @@ export type View =
     partner: { ref: string; kind: 'agent' | 'developer'; title: string; verified: boolean; reasons: string[]; area?: string | null } | null;
   }
   | {
+    kind: 'listing';
+    ref: string; url: string; name: string; area: string | null; price: string | null; rent: boolean;
+    stage: string | null; completion: string | null; tours: string[]; by: string | null;
+    units: { name: string; price: string | null }[]; features: string[];
+    images: { url: string; thumb: string | null }[];
+    reels: { id: string; video: string; poster: string | null; caption: string | null; start: number | null }[];
+  }
+  | {
     kind: 'area';
     name: string; summary: string; climate: string; bestFor: string; watch: string;
     factors: { key: Factor; label: string }[]; scores: Partial<Record<Factor, number>>;
@@ -58,6 +66,12 @@ const range = (from: number | null, to: number | null, cur: string) =>
 const stageOf = (status: string, completion: Date | null) =>
   status === 'OFF_PLAN' || (completion && completion > new Date()) ? 'off-plan'
     : completion ? 'ready' : 'not stated (check the listing description)';
+/** The hero first, then the gallery, without repeats. */
+const mediaList = (hero: string | null, media: { url: string; thumbnailUrl: string | null }[]) => {
+  const out: { url: string; thumb: string | null }[] = hero ? [{ url: hero, thumb: null }] : [];
+  for (const m of media) if (!out.some((o) => o.url === m.url)) out.push({ url: m.url, thumb: m.thumbnailUrl });
+  return out.slice(0, 12);
+};
 const short = (s: string | null | undefined, max: number) => (s ? (s.length > max ? `${s.slice(0, max).trim()}…` : s) : null);
 const areaFilter = (areas?: string[]) =>
   areas?.length ? areas.map((a) => ({ neighborhood: { contains: a.trim(), mode: 'insensitive' as const } })) : null;
@@ -232,8 +246,8 @@ export const TOOL_LABEL: Record<string, string> = {
   recommend_partner: 'Finding the right agent and developer…',
 };
 /** Tools whose results the chat draws as a picture, and the thinking animation each gets. */
-export const TOOL_STAGE: Record<string, 'journey' | 'area' | 'partner'> = {
-  match_neighbourhoods: 'journey', neighbourhood_profile: 'area', recommend_partner: 'partner',
+export const TOOL_STAGE: Record<string, 'journey' | 'area' | 'partner' | 'listing'> = {
+  listing_details: 'listing', match_neighbourhoods: 'journey', neighbourhood_profile: 'area', recommend_partner: 'partner',
 };
 
 export interface ToolOutcome { content: string; cards: Card[]; error?: boolean; view?: View }
@@ -361,10 +375,23 @@ export class AdvisorTools {
           constructionUpdates: { select: { title: true, percentComplete: true, date: true }, orderBy: { date: 'desc' }, take: 2 },
           developer: { select: { id: true, companyName: true, kybStatus: true, badgeRemovedAt: true } }, listedByAgent: { select: { id: true, displayName: true } },
           managed: { select: { ownerName: true } }, rentListings: { where: LIVE_RENT, select: { slug: true, name: true, priceFrom: true, currency: true }, take: 3 },
+          media: { where: { type: { in: ['PHOTO', 'DRONE_PHOTO'] } }, select: { url: true, thumbnailUrl: true }, orderBy: [{ isFeatured: 'desc' }, { order: 'asc' }], take: 12 },
+          reels: { where: { status: 'PUBLISHED' }, select: { id: true, videoUrl: true, thumbnailUrl: true, caption: true, trimStartSec: true }, orderBy: { likeCount: 'desc' }, take: 6 },
         },
       });
       if (!p) return { content: 'That listing is not live on e-resi.', cards: [], error: true };
+      const tours = [p.has3DTour && '3D tour', p.hasVRTour && 'VR tour', p.hasCinematicTour && 'Cinematic tour'].filter((x): x is string => !!x);
+      const view: View = {
+        kind: 'listing', ref, url: `${this.app}/${p.slug}`, name: p.name, area: [p.neighborhood, p.city].filter(Boolean).join(', ') || null,
+        price: range(p.priceFrom, p.priceTo, p.currency), rent: false, stage: stageOf(p.status, p.completionDate), completion: p.completionDate?.toISOString().slice(0, 7) ?? null,
+        tours, by: p.developer?.companyName ?? p.managed?.ownerName ?? p.developerName ?? p.listedByAgent?.displayName ?? null,
+        units: p.unitTypes.slice(0, 6).map((u) => ({ name: u.name, price: range(u.priceFrom, u.priceTo, p.currency) })),
+        features: [...p.features, ...p.unitFeatures].slice(0, 8),
+        images: mediaList(p.heroImageUrl, p.media),
+        reels: p.reels.map((r) => ({ id: r.id, video: r.videoUrl, poster: r.thumbnailUrl, caption: r.caption, start: r.trimStartSec })),
+      };
       return {
+        view,
         cards: [this.homeCard(p)],
         content: JSON.stringify({
           ref, name: p.name, tagline: p.tagline, area: p.neighborhood, city: p.city, price: range(p.priceFrom, p.priceTo, p.currency),
@@ -378,7 +405,8 @@ export class AdvisorTools {
           developer: p.developer ? { name: p.developer.companyName, verified: p.developer.kybStatus === 'APPROVED' && !p.developer.badgeRemovedAt, ref: `developer:${p.developer.id}` } : (p.managed?.ownerName ?? p.developerName ?? null),
           listed_by_agent: p.listedByAgent ? { name: p.listedByAgent.displayName, ref: `agent:${p.listedByAgent.id}` } : null,
           rentals_in_building: p.rentListings.map((r) => ({ ref: `rental:${r.slug}`, name: r.name, rent: money(r.priceFrom, r.currency) })),
-          how_to_act: 'On the listing page people can take the tour, send an enquiry, chat, or book a viewing.',
+          photos_shown: view.images.length, reels_shown: view.reels.length,
+          how_to_act: 'On the listing page people can take the tour, send an enquiry, chat, or book a viewing. The chat already shows its photos and reels under your answer, so do not list image links.',
         }),
       };
     }
@@ -390,10 +418,21 @@ export class AdvisorTools {
           availableFrom: true, minLeaseTerm: true, features: true, hideExactLocation: true,
           rentUnits: { select: { label: true, bedrooms: true, bathrooms: true, sqm: true, pricePerMonth: true, available: true, furnishing: true } },
           property: { select: { slug: true, name: true, features: true } },
+          media: { where: { type: { in: ['PHOTO', 'DRONE_PHOTO'] } }, select: { url: true, thumbnailUrl: true }, orderBy: [{ isFeatured: 'desc' }, { order: 'asc' }], take: 12 },
+          reels: { where: { status: 'PUBLISHED' }, select: { id: true, videoUrl: true, thumbnailUrl: true, caption: true, trimStartSec: true }, orderBy: { likeCount: 'desc' }, take: 6 },
         },
       });
       if (!r) return { content: 'That rental is not available on e-resi.', cards: [], error: true };
+      const view: View = {
+        kind: 'listing', ref, url: `${this.app}/rent/${r.slug}`, name: r.name, area: [r.neighborhood, r.city].filter(Boolean).join(', ') || null,
+        price: r.priceFrom ? `${money(r.priceFrom, r.currency)} / month` : null, rent: true, stage: null, completion: null, tours: [], by: null,
+        units: r.rentUnits.slice(0, 6).map((u) => ({ name: `${u.label} · ${u.bedrooms} bed`, price: u.pricePerMonth ? `${money(u.pricePerMonth, r.currency)} / month` : null })),
+        features: [...r.features, ...(r.property?.features ?? [])].slice(0, 8),
+        images: mediaList(r.heroImageUrl, r.media),
+        reels: r.reels.map((x) => ({ id: x.id, video: x.videoUrl, poster: x.thumbnailUrl, caption: x.caption, start: x.trimStartSec })),
+      };
       return {
+        view,
         cards: [{ ref, kind: 'rental', title: r.name, subtitle: [r.neighborhood, r.city].filter(Boolean).join(', '), price: r.priceFrom ? `${money(r.priceFrom, r.currency)} / month` : null, image: r.heroImageUrl, url: `${this.app}/rent/${r.slug}` }],
         content: JSON.stringify({
           ref, name: r.name, area: r.neighborhood, city: r.city, description: short(r.description, 1000), furnishing: r.furnishing.toLowerCase(),

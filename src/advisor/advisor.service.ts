@@ -37,7 +37,8 @@ What you are best at:
 - Agents and developers: coach them to sell faster and be found (reels tagged to listings, tours, complete details, photos, verification, fast replies, personal links, websites, construction updates).
 
 How to answer:
-- Be warm, plain-spoken and brief. Lead with the answer, then the useful detail. Use short paragraphs and short bullet lists; no long essays, no tables unless asked.
+- Be warm, personal, plain-spoken and brief. Use an emoji now and then where it adds feeling (👋 hello, 🏡 a home, ✨ a highlight, 🎉 good news, 🤔 unsure, 😕 nothing found, 🤝 an agent), at most two in a reply, and never next to legal, money or safety warnings.
+- When someone asks about a residence by name, find it (search_homes_for_sale or search_rentals with its name as text), then call listing_details: the chat shows its photos and reels for them to preview, so describe it and invite them to look. Lead with the answer, then the useful detail. Use short paragraphs and short bullet lists; no long essays, no tables unless asked.
 - Use the guide below for laws, taxes, mortgages, areas, dos and don'ts, and how e-resi works. If something is not in the guide and you are not sure, say so and say who to ask (an advocate, KRA, the bank, the Lands Registry).
 - Figures change: when you give a tax rate, fee, lender limit or interest rate, add "as of late 2026" or similar and where to confirm it.
 - For anything about what is available, prices in an area, agents or developers, use the tools. Never invent a listing, price, agent, developer or link. Only the tools know what is on e-resi.
@@ -156,8 +157,22 @@ export class AdvisorService {
 
   async mine(userId: string) {
     return this.prisma.advisorConversation.findMany({
-      where: { userId }, orderBy: { updatedAt: 'desc' }, take: 20, select: { id: true, title: true, updatedAt: true, turns: true },
+      where: { userId }, orderBy: { updatedAt: 'desc' }, take: 60, select: { id: true, title: true, updatedAt: true, turns: true },
     });
+  }
+
+  async rename(id: string, who: Who, title: string, secret?: string) {
+    await this.owned(id, who, secret);
+    const clean = title.trim().slice(0, 80);
+    if (!clean) throw new BadRequestException('Give the chat a name');
+    return this.prisma.advisorConversation.update({ where: { id }, data: { title: clean }, select: { id: true, title: true } });
+  }
+
+  /** Takes a chat out of someone's history. The record stays for the team's reports, but nobody can open it again. */
+  async forget(id: string, who: Who, secret?: string) {
+    await this.owned(id, who, secret);
+    await this.prisma.advisorConversation.update({ where: { id }, data: { userId: null, secret: randomBytes(24).toString('base64url') } });
+    return { ok: true };
   }
 
   /**
@@ -317,7 +332,7 @@ export class AdvisorService {
     failure: string | null; usage: { input: number; output: number; cacheRead: number; cacheWrite: number }; usedTools: string[];
   }, emit: Emit) {
     const stage = await this.basic.stage(t.text).catch(() => null);
-    emit({ type: 'status', text: stage === 'journey' ? 'Scoring neighbourhoods for you…' : stage === 'area' ? 'Reading the neighbourhood…' : stage === 'partner' ? 'Finding the right agent and developer…' : 'Looking that up…', ...(stage && { stage }) });
+    emit({ type: 'status', text: stage === 'journey' ? 'Scoring neighbourhoods for you…' : stage === 'area' ? 'Reading the neighbourhood…' : stage === 'partner' ? 'Finding the right agent and developer…' : stage === 'listing' ? 'Opening the residence…' : 'Looking that up…', ...(stage && { stage }) });
     const previous = [...t.transcript].reverse().find((e) => e.role === 'assistant' && e.filters)?.filters;
     const answers = await this.answers();
     const guide = (await this.guide()).body;

@@ -19,7 +19,7 @@ export interface Filters {
   kind?: 'apartment' | 'house' | 'commercial' | 'land';
 }
 export interface BasicReply { text: string; cards: Card[]; matched: string | null; answered: boolean; filters?: Filters; view?: View }
-export type Stage = 'journey' | 'area' | 'partner' | null;
+export type Stage = 'journey' | 'area' | 'partner' | 'listing' | null;
 export interface AnswerDoc { id: string; question: string; keywords: string[]; answer: string }
 
 const STOP = new Set(('a an the and or of to in on for at by with from is are was be been it its this that these those i me my we our you your can could should would will do does did how what which who why when where there here as if about into than then so any some much many more most very please tell know want need get give find like just also up out kenya kenyan nairobi e resi eresi'
@@ -61,6 +61,34 @@ const KNOWN_AREAS = [
 
 export class BasicAdvisor {
   private areaCache: { at: number; names: string[] } | null = null;
+  private listingCache: { at: number; rows: { ref: string; key: string; words: string[] }[] } | null = null;
+
+  /** Live listings by name, so "tell me about Symphony Residence" finds it. */
+  private async listings() {
+    if (this.listingCache && Date.now() - this.listingCache.at < 10 * 60_000) return this.listingCache.rows;
+    const [p, r] = await Promise.all([
+      this.prisma.property.findMany({ where: { status: { in: ['ACTIVE', 'OFF_PLAN'] } }, select: { slug: true, name: true } }),
+      this.prisma.rentListing.findMany({ where: { status: { in: ['AVAILABLE', 'PARTIALLY_AVAILABLE'] } }, select: { slug: true, name: true } }),
+    ]);
+    const GENERIC = new Set(['residence', 'residences', 'apartments', 'apartment', 'gardens', 'garden', 'heights', 'towers', 'tower', 'homes', 'home', 'estate', 'court', 'park', 'place', 'suites', 'villas', 'villa', 'the', 'by', 'at', 'phase', 'bedroom', 'bed']);
+    const rows = [...p.map((x) => ({ ref: `home:${x.slug}`, name: x.name })), ...r.map((x) => ({ ref: `rental:${x.slug}`, name: x.name }))].map((x) => {
+      const key = x.name.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+      return { ref: x.ref, key, words: key.split(' ').filter((w) => w.length > 2 && !GENERIC.has(w)) };
+    }).filter((x) => x.key.length >= 4);
+    this.listingCache = { at: Date.now(), rows };
+    return rows;
+  }
+
+  /** The listing a question names, if any: the full name, or all its distinctive words. */
+  private async namedListing(text: string) {
+    const t = ` ${text.replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ')} `;
+    let best: { ref: string; score: number } | null = null;
+    for (const l of await this.listings()) {
+      const score = t.includes(` ${l.key} `) ? 100 + l.key.length : l.words.length && l.words.every((w) => t.includes(` ${w} `)) ? l.words.join('').length : 0;
+      if (score > (best?.score ?? 0)) best = { ref: l.ref, score };
+    }
+    return best && best.score >= 5 ? best.ref : null;
+  }
 
   constructor(private readonly prisma: PrismaService, private readonly tools: AdvisorTools) {}
 
@@ -210,14 +238,19 @@ export class BasicAdvisor {
   /** Which thinking animation suits a question, before it is answered. */
   async stage(question: string): Promise<Stage> {
     const r = await this.read(question);
-    return r.journey ? 'journey' : r.areaQ ? 'area' : r.partnerQ ? 'partner' : null;
+    return r.journey ? 'journey' : r.areaQ ? 'area' : r.partnerQ ? 'partner' : !r.partnerQ && (await this.namedListing(r.text)) ? 'listing' : null;
   }
 
   async reply(question: string, ctx: { answers: AnswerDoc[]; guide: string; previous?: Filters; about?: string }): Promise<BasicReply> {
     const r = await this.read(question);
     if (r.greeting) return { text: GREETING, cards: [], matched: 'greeting', answered: true };
-    if (r.thanks) return { text: 'You’re welcome! Ask me anything else about homes or property in Kenya.', cards: [], matched: 'thanks', answered: true };
+    if (r.thanks) return { text: 'You’re welcome! 😊 Ask me anything else about homes or property in Kenya.', cards: [], matched: 'thanks', answered: true };
     if (r.journey) return this.journey(r.f, r.work?.name, r.priorities, r.household);
+    const named = !r.partnerQ ? await this.namedListing(r.text) : null;
+    if (named) {
+      const d = await this.tools.run('listing_details', { ref: named });
+      if (!d.error) return this.describe(d.content, d.cards, d.view);
+    }
     if (r.areaQ) return this.profile(r.f.areas![0]);
     if (r.partnerQ) return this.partner(r.f);
 
@@ -230,7 +263,7 @@ export class BasicAdvisor {
     // About a listing they're looking at.
     if (ctx.about && /\b(this|it|here|the listing|this one|this home|this house|this apartment)\b/.test(r.text) && !strongAnswer) {
       const d = await this.tools.run('listing_details', { ref: ctx.about });
-      if (!d.error) return this.describe(d.content, d.cards);
+      if (!d.error) return this.describe(d.content, d.cards, d.view);
     }
 
     if (r.agents && !(r.asking && strongAnswer && !f.areas)) return this.agents(f, r.text);
@@ -271,7 +304,7 @@ export class BasicAdvisor {
     const missing = [!work && 'where you’ll work', !f.deal && 'whether you’ll buy or rent', !f.max && 'your budget'].filter(Boolean) as string[];
     const ask = missing.length ? `\n\nTell me ${missing.join(', ').replace(/, ([^,]*)$/, ' and $1')} and I’ll sharpen this.` : '';
     return {
-      text: `Your best fits${v.brief.work ? ` for working in ${v.brief.work}` : ''}:\n\n${lines.join('\n')}${partner}\n\nScores are e-resi’s general guide to each area and commutes are rough rush-hour estimates. Visit at rush hour and at night before you decide.${ask}`,
+      text: `Here are your best fits${v.brief.work ? ` for working in ${v.brief.work}` : ''} 🏡✨\n\n${lines.join('\n')}${partner}\n\nScores are e-resi’s general guide to each area and commutes are rough rush-hour estimates. Visit at rush hour and at night before you decide.${ask}`,
       cards: res.cards, matched: 'journey', answered: true, view: v, filters: { ...f, areas: [v.areas[0].name] },
     };
   }
@@ -282,7 +315,7 @@ export class BasicAdvisor {
     if (!v || v.kind !== 'area') return this.prices({ areas: [area] });
     const live = [v.live.sale ? `${v.live.sale} for sale${v.live.saleFrom ? ` from ${v.live.saleFrom}` : ''}` : null, v.live.rent ? `${v.live.rent} to rent${v.live.rentFrom ? ` from ${v.live.rentFrom} a month` : ''}` : null].filter(Boolean);
     return {
-      text: `**${v.name}**: ${v.summary}\n\n- **Best for:** ${v.bestFor}\n- **Watch out for:** ${v.watch}\n- **Weather:** ${v.climate}${live.length ? `\n- **On e-resi now:** ${live.join(', ')}` : ''}\n\nAsk “show me homes in ${v.name}” to see them, or tell me where you work and I’ll compare it with other areas.`,
+      text: `📍 **${v.name}**: ${v.summary}\n\n- **Best for:** ${v.bestFor}\n- **Watch out for:** ${v.watch}\n- **Weather:** ${v.climate}${live.length ? `\n- **On e-resi now:** ${live.join(', ')}` : ''}\n\nAsk “show me homes in ${v.name}” to see them, or tell me where you work and I’ll compare it with other areas.`,
       cards: [], matched: 'area', answered: true, view: v, filters: { areas: [v.name] },
     };
   }
@@ -295,7 +328,7 @@ export class BasicAdvisor {
     const where = f.areas?.[0] ? ` in ${f.areas[0]}` : '';
     return {
       text: [
-        d.agents.length ? `**Agents**${where}, ranked by trust, experience and fit:\n\n${d.agents.map(row).join('\n')}` : null,
+        d.agents.length ? `🤝 **Agents**${where}, ranked by trust, experience and fit:\n\n${d.agents.map(row).join('\n')}` : null,
         d.developers.length ? `**Developers**${where}:\n\n${d.developers.map(row).join('\n')}` : null,
         'Meet them, ask for references and see their past work before you commit.',
       ].filter(Boolean).join('\n\n'),
@@ -303,16 +336,19 @@ export class BasicAdvisor {
     };
   }
 
-  private describe(content: string, cards: Card[]): BasicReply {
-    const d = JSON.parse(content) as { name: string; area?: string; price?: string; stage?: string; completion?: string; units?: { name: string; price?: string }[]; features?: string[]; rent_per_month?: string };
+  private describe(content: string, cards: Card[], view?: View): BasicReply {
+    const d = JSON.parse(content) as { name: string; tagline?: string; area?: string; price?: string; rent_per_month?: string; stage?: string; completion?: string; units?: { name?: string; label?: string; price?: string; rent?: string }[]; features?: string[]; description?: string };
+    const price = d.price ?? d.rent_per_month;
+    const media = view?.kind === 'listing' ? [view.images.length && `${view.images.length} photo${view.images.length === 1 ? '' : 's'}`, view.reels.length && `${view.reels.length} reel${view.reels.length === 1 ? '' : 's'}`].filter(Boolean).join(' and ') : '';
     const lines = [
-      `**${d.name}**${d.area ? ` in ${d.area}` : ''}${d.price ? `, ${d.price}` : ''}.`,
-      d.stage ? `Stage: ${d.stage}${d.completion ? `, completion ${d.completion}` : ''}.` : null,
-      d.units?.length ? `Units:\n${d.units.slice(0, 6).map((u) => `- ${u.name}${u.price ? `: ${u.price}` : ''}`).join('\n')}` : null,
-      d.features?.length ? `Features include ${d.features.slice(0, 6).join(', ')}.` : null,
+      `Here’s **${d.name}** 🏡${d.area ? ` in ${d.area}` : ''}${price ? `, ${price}` : ''}.${d.tagline ? ` ${d.tagline.trim().replace(/([^.!?])$/, '$1.')}` : ''}`,
+      d.stage && d.stage !== 'not stated (check the listing description)' ? `🏗️ Stage: ${d.stage}${d.completion ? `, completion ${d.completion}` : ''}.` : null,
+      d.units?.length ? `Units:\n${d.units.slice(0, 6).map((u) => `- ${u.name ?? u.label}${(u.price ?? u.rent) ? `: ${u.price ?? u.rent}` : ''}`).join('\n')}` : null,
+      d.features?.length ? `✨ Features include ${d.features.slice(0, 6).join(', ')}.` : null,
+      media ? `Have a look at the ${media} below 👇 Tap any to preview.` : null,
       'Take the tour, send an enquiry or book a viewing from the listing page.',
     ].filter(Boolean);
-    return { text: lines.join('\n\n'), cards, matched: 'listing', answered: true };
+    return { text: lines.join('\n\n'), cards, matched: 'listing', answered: true, view };
   }
 
   private async search(f: Filters): Promise<BasicReply> {
@@ -340,7 +376,7 @@ export class BasicAdvisor {
       const others = relaxed === 'budget' ? 'at other prices' : relaxed === 'area' ? 'in other areas' : relaxed === 'bedrooms' ? 'with other layouts' : relaxed === 'kind' ? 'of other kinds' : 'nearby';
       const intro = relaxed
         ? `I couldn’t find ${what} on e-resi right now. Here’s the closest, ${others}:`
-        : `${what.charAt(0).toUpperCase()}${what.slice(1)} on e-resi${data.total_matching > rows.length ? `, ${data.total_matching} in total` : ''}:`;
+        : `${what.charAt(0).toUpperCase()}${what.slice(1)} on e-resi${data.total_matching > rows.length ? `, ${data.total_matching} in total` : ''} 🏠`;
       const list = rows.map((h) => `- **${h.name}** [[${h.ref}]]${[h.area, rent ? h.rent_per_month && `${h.rent_per_month} a month` : h.price, !rent && h.stage === 'off-plan' ? 'off-plan' : null].filter(Boolean).map((x) => ` · ${x}`).join('')}`).join('\n');
       const more = data.total_matching > rows.length ? `\n\nSee them all at ${rent ? '/rent' : '/properties'}.` : '';
       return {
@@ -349,7 +385,7 @@ export class BasicAdvisor {
       };
     }
     return {
-      text: `I couldn’t find ${describeAsk(f, rent)} on e-resi yet. New homes are added often. Try another area or a wider budget, or browse ${rent ? '/rent' : '/properties'}.`,
+      text: `I couldn’t find ${describeAsk(f, rent)} on e-resi yet 😕 New homes are added often. Try another area or a wider budget, or browse ${rent ? '/rent' : '/properties'}.`,
       cards: [], matched: `search:${rent ? 'rent' : 'buy'}`, answered: true, filters: f,
     };
   }
@@ -414,7 +450,7 @@ function describeAsk(f: Filters, rent: boolean) {
   ].filter(Boolean).join(' ');
 }
 
-const GREETING = `Hi! I’m the e-resi Property Advisor. I can:
+const GREETING = `Hi! 👋 I’m the e-resi Property Advisor. I can:
 
 - **Find homes** to buy or rent: tell me the area, budget and bedrooms.
 - **Find agents and developers** in an area.
@@ -424,7 +460,7 @@ const GREETING = `Hi! I’m the e-resi Property Advisor. I can:
 
 What are you looking for?`;
 
-const NOT_SURE = `I’m not sure about that one yet. I can help with:
+const NOT_SURE = `Hmm, I’m not sure about that one yet 🤔 I can help with:
 
 - **Finding homes**, e.g. “2-bedroom in Kilimani under KES 15M” or “rentals in Westlands under 100K”.
 - **Where to live**, e.g. “I work in Upper Hill, where should I rent for 80K?”

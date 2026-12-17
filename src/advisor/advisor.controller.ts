@@ -28,6 +28,8 @@ class AnswerDto {
   @IsOptional() @IsBoolean() enabled?: boolean;
 }
 class DismissDto { @IsArray() @ArrayMaxSize(500) @IsString({ each: true }) ids!: string[] }
+class TitleDto { @IsString() @MinLength(1) @MaxLength(80) title!: string; @IsOptional() @IsString() @MaxLength(64) secret?: string }
+class SecretDto { @IsOptional() @IsString() @MaxLength(64) secret?: string }
 class TryDto { @IsString() @MinLength(1) @MaxLength(500) question!: string }
 
 type Actor = { id: string; firstName?: string } | null | undefined;
@@ -74,6 +76,19 @@ export class AdvisorController {
   @Get('conversations/:id')
   get(@Param('id') id: string, @Query('secret') secret: string | undefined, @CurrentUser() user: Actor, @Req() req: Request) {
     return this.advisor.transcript(id, { userId: user?.id ?? null, ip: ipOf(req) }, secret);
+  }
+
+  @Public() @UseGuards(OptionalJwtGuard)
+  @Patch('conversations/:id')
+  rename(@Param('id') id: string, @Body() dto: TitleDto, @CurrentUser() user: Actor, @Req() req: Request) {
+    return this.advisor.rename(id, { userId: user?.id ?? null, ip: ipOf(req) }, dto.title, dto.secret);
+  }
+
+  /** Removes a chat from the person's history (POST so a secret can travel in the body). */
+  @Public() @UseGuards(OptionalJwtGuard)
+  @Post('conversations/:id/forget')
+  forget(@Param('id') id: string, @Body() dto: SecretDto, @CurrentUser() user: Actor, @Req() req: Request) {
+    return this.advisor.forget(id, { userId: user?.id ?? null, ip: ipOf(req) }, dto.secret);
   }
 
   @ApiBearerAuth() @Get('mine')
