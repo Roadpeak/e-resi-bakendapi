@@ -10,6 +10,8 @@ import { Public } from '../common/decorators/public.decorator.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
 import { StorageService } from '../media/storage.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { createHash } from 'crypto';
+import { Logger } from '@nestjs/common';
 
 export class CreateAppReleaseDto {
   @IsString() @Matches(/^\d+\.\d+\.\d+$/, { message: 'Version looks like 1.0.2' }) version: string;
@@ -30,9 +32,33 @@ export class AppPingDto {
 /** Nairobi calendar day, so a phone opening the app counts once a day. */
 const nairobiDay = () => new Date(Date.now() + 3 * 3_600_000).toISOString().slice(0, 10);
 
-const shape = (r: { id: string; version: string; build: number; url: string; sizeBytes: number; notes: string | null; createdAt: Date }) => ({
-  id: r.id, version: r.version, build: r.build, url: r.url, sizeBytes: r.sizeBytes, notes: r.notes, publishedAt: r.createdAt,
+const shape = (r: { id: string; version: string; build: number; url: string; sizeBytes: number; sha256: string | null; notes: string | null; createdAt: Date }) => ({
+  id: r.id, version: r.version, build: r.build, url: r.url, sizeBytes: r.sizeBytes, sha256: r.sha256, notes: r.notes, publishedAt: r.createdAt,
 });
+
+const logger = new Logger('AppReleases');
+const hashing = new Set<string>();
+
+/**
+ * Works out a build's checksum from the uploaded file itself, once, in the
+ * background, so the app can tell a broken download from a good one.
+ */
+async function fingerprint(prisma: PrismaService, id: string, url: string) {
+  if (hashing.has(id)) return;
+  hashing.add(id);
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(300_000) });
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+    const h = createHash('sha256');
+    let size = 0;
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) { h.update(chunk); size += chunk.length; }
+    await prisma.appRelease.update({ where: { id }, data: { sha256: h.digest('hex'), sizeBytes: size } });
+  } catch (e) {
+    logger.warn(`Checksum for ${id}: ${(e as Error).message}`);
+  } finally {
+    hashing.delete(id);
+  }
+}
 
 /** The Android app people download from e-resi.com, newest build first. */
 @ApiTags('App')
@@ -45,8 +71,10 @@ export class AppReleasesController {
   @ApiOperation({ summary: 'The newest Android app build, or null when none is published' })
   async latest() {
     const r = await this.prisma.appRelease.findFirst({ where: { platform: 'ANDROID' }, orderBy: { build: 'desc' } });
+    if (r && !r.sha256) void fingerprint(this.prisma, r.id, r.url);
     return r ? shape(r) : null;
   }
+
 
   /** Someone used e-resi.com/app/android (the web counts it; link-preview bots are left out there). */
   @Public()
@@ -168,6 +196,7 @@ export class AdminAppReleasesController {
     const r = await this.prisma.appRelease.create({
       data: { platform: 'ANDROID', version: dto.version, build: dto.build, url: dto.url, sizeBytes: dto.sizeBytes, notes: dto.notes?.trim() || null, createdById: user.id },
     });
+    void fingerprint(this.prisma, r.id, r.url);
     return shape(r);
   }
 

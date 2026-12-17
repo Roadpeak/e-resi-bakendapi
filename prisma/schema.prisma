@@ -3624,6 +3624,8 @@ model AppRelease {
   build       Int
   url         String
   sizeBytes   Int
+  /// SHA-256 of the .apk (hex). The app checks its download against it before installing.
+  sha256      String?
   notes       String?
   createdById String?
   createdAt   DateTime @default(now())
