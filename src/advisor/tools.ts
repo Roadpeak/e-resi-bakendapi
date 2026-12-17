@@ -10,6 +10,23 @@ import { Prisma, type PropertyCategory } from '@prisma/client';
 import { z } from 'zod';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { publicDevelopers } from '../users/public-developers.js';
+import { FACTORS, FACTOR_LABEL, PLACES, bandScore, commuteMinutes, commuteScore, findPlace, findWorkplace, type Factor, type Place } from './places.js';
+
+/** A picture the chat draws from a result: a smart-journey match or an area profile. */
+export type View =
+  | {
+    kind: 'journey';
+    brief: { work: string | null; deal: 'buy' | 'rent' | null; budget: string | null; bedrooms: number | null; household: string | null; priorities: string[] };
+    factors: { key: Factor; label: string }[];
+    areas: { name: string; fit: number; commute: string | null; scores: Partial<Record<Factor, number>>; why: string[]; homes: number; from: string | null; summary: string; refs: string[] }[];
+    partner: { ref: string; kind: 'agent' | 'developer'; title: string; verified: boolean; reasons: string[]; area?: string | null } | null;
+  }
+  | {
+    kind: 'area';
+    name: string; summary: string; climate: string; bestFor: string; watch: string;
+    factors: { key: Factor; label: string }[]; scores: Partial<Record<Factor, number>>;
+    live: { sale: number; rent: number; saleFrom: string | null; rentFrom: string | null };
+  };
 
 export interface Card {
   ref: string;
@@ -72,6 +89,24 @@ const AgentInput = z.object({
 });
 const DeveloperInput = z.object({ name: z.string().max(80).optional(), area: z.string().max(60).optional(), limit: Limit });
 const AreaInput = z.object({ area: z.string().min(2).max(60) });
+const PRIORITY = ['commute', 'security', 'roads', 'amenities', 'schools', 'community', 'environment', 'lifestyle', 'quality'] as const;
+const MatchInput = z.object({
+  work_place: z.string().max(80).optional(),
+  region: z.enum(['nairobi', 'coast', 'west', 'rift']).optional(),
+  deal: z.enum(['buy', 'rent']).optional(),
+  max_budget: z.number().positive().optional(),
+  min_budget: z.number().nonnegative().optional(),
+  bedrooms: z.number().int().min(0).max(10).optional(),
+  priorities: z.array(z.enum(PRIORITY)).max(9).optional(),
+  household: z.enum(['single', 'couple', 'family']).optional(),
+  limit: z.number().int().min(1).max(5).optional(),
+});
+const PartnerInput = z.object({
+  area: z.string().max(60).optional(),
+  deal: z.enum(['buy', 'rent']).optional(),
+  kind: z.enum(['apartment', 'house', 'commercial', 'land', 'any']).optional(),
+  max_budget: z.number().positive().optional(),
+});
 
 const areasProp = { type: 'array', items: { type: 'string' }, description: 'Neighbourhoods, e.g. ["Kilimani", "Lavington"]. Leave out to search everywhere.' };
 const limitProp = { type: 'integer', minimum: 1, maximum: 8, description: 'How many to return (default 4).' };
@@ -146,6 +181,43 @@ export const TOOLS: Anthropic.Tool[] = [
     eager_input_streaming: true,
     input_schema: { type: 'object', properties: { area: { type: 'string' } }, required: ['area'] },
   },
+  {
+    name: 'match_neighbourhoods',
+    description: 'The smart journey: ranks neighbourhoods for one person by everything they care about (commute to where they work, budget, security, roads and lighting, amenities, schools, community, green and quiet surroundings, social life, house quality), counts live homes on e-resi in their budget in each, shows a few, and suggests the best agent or developer for the top area. Use it whenever someone asks where to live, buy or rent, mentions where they work or study, or describes their life or family. Scores are e-resi\'s general guide to each area; commute is a rough rush-hour estimate.',
+    eager_input_streaming: true,
+    input_schema: {
+      type: 'object',
+      properties: {
+        work_place: { type: 'string', description: 'Where they work or study, e.g. "Westlands", "UN Gigiri", "JKIA", "Upper Hill".' },
+        region: { type: 'string', enum: ['nairobi', 'coast', 'west', 'rift'], description: 'Only when no work place is given. Default nairobi.' },
+        deal: { type: 'string', enum: ['buy', 'rent'] },
+        max_budget: { type: 'number', description: 'KES: the price to buy, or the monthly rent.' },
+        min_budget: { type: 'number' },
+        bedrooms: { type: 'integer' },
+        priorities: { type: 'array', items: { type: 'string', enum: [...PRIORITY] }, description: 'What matters most to them.' },
+        household: { type: 'string', enum: ['single', 'couple', 'family'] },
+        limit: { type: 'integer', minimum: 1, maximum: 5, description: 'How many areas (default 3).' },
+      },
+    },
+  },
+  {
+    name: 'neighbourhood_profile',
+    description: 'What it is like to live in one neighbourhood: a summary, who it suits, what to watch out for, the climate, scores for security, roads and lighting, amenities, schools, community, green and quiet, social life and house quality, plus live listing numbers on e-resi.',
+    eager_input_streaming: true,
+    input_schema: { type: 'object', properties: { area: { type: 'string' } }, required: ['area'] },
+  },
+  {
+    name: 'recommend_partner',
+    description: 'Finds the best agent and, for buyers, the best developer to help in an area, judged by trust (verified by e-resi, reviews), experience (years, deals, completed projects) and fit (live listings in that area and budget). Returns the reasons for each.',
+    eager_input_streaming: true,
+    input_schema: {
+      type: 'object',
+      properties: {
+        area: { type: 'string' }, deal: { type: 'string', enum: ['buy', 'rent'] },
+        kind: { type: 'string', enum: ['apartment', 'house', 'commercial', 'land', 'any'] }, max_budget: { type: 'number' },
+      },
+    },
+  },
 ];
 
 export const TOOL_LABEL: Record<string, string> = {
@@ -155,9 +227,16 @@ export const TOOL_LABEL: Record<string, string> = {
   search_agents: 'Finding agents…',
   search_developers: 'Looking up developers…',
   area_snapshot: 'Checking area prices…',
+  match_neighbourhoods: 'Scoring neighbourhoods for you…',
+  neighbourhood_profile: 'Reading the neighbourhood…',
+  recommend_partner: 'Finding the right agent and developer…',
+};
+/** Tools whose results the chat draws as a picture, and the thinking animation each gets. */
+export const TOOL_STAGE: Record<string, 'journey' | 'area' | 'partner'> = {
+  match_neighbourhoods: 'journey', neighbourhood_profile: 'area', recommend_partner: 'partner',
 };
 
-export interface ToolOutcome { content: string; cards: Card[]; error?: boolean }
+export interface ToolOutcome { content: string; cards: Card[]; error?: boolean; view?: View }
 
 // ─── Running them ────────────────────────────────────────────────────────────
 
@@ -173,6 +252,9 @@ export class AdvisorTools {
         case 'search_agents': return await this.agents(AgentInput.parse(input));
         case 'search_developers': return await this.developers(DeveloperInput.parse(input));
         case 'area_snapshot': return await this.area(AreaInput.parse(input));
+        case 'match_neighbourhoods': return await this.match(MatchInput.parse(input));
+        case 'neighbourhood_profile': return await this.profile(AreaInput.parse(input));
+        case 'recommend_partner': return await this.partner(PartnerInput.parse(input));
         default: return { content: `Unknown tool ${name}`, cards: [], error: true };
       }
     } catch (e) {
@@ -322,7 +404,42 @@ export class AdvisorTools {
         }),
       };
     }
-    return { content: 'Use a ref from a search result, like "home:slug" or "rental:slug".', cards: [], error: true };
+    if (kind === 'developer') {
+      const d = (await publicDevelopers(this.prisma)).find((x) => x.id === slug);
+      if (!d) return { content: 'That developer has no live developments on e-resi.', cards: [], error: true };
+      return {
+        cards: [{ ref, kind: 'developer', title: d.companyName, verified: d.verified, subtitle: [...new Set(d.properties.map((p) => p.neighborhood).filter(Boolean))].slice(0, 3).join(', ') || null, price: `${d.properties.length} live development${d.properties.length === 1 ? '' : 's'}`, image: d.logoUrl, url: `${this.app}/developers/${d.id}` }],
+        content: JSON.stringify({
+          ref, name: d.companyName, verified_by_eresi: d.verified, founded: d.establishedYear, completed_projects: d.completedProjects || null,
+          about: short(d.description, 900),
+          building_now_and_selling: d.properties.map((p) => ({ ref: `home:${p.slug}`, name: p.name, area: p.neighborhood, city: p.city, price: range(p.priceFrom, p.priceTo, p.currency) })),
+          note: 'Completed projects are what the developer reports. Before buying off-plan, visit finished projects and have an advocate check approvals.',
+        }),
+      };
+    }
+    if (kind === 'agent') {
+      const a = await this.prisma.agentProfile.findFirst({
+        where: { id: slug, kybStatus: 'APPROVED', isListed: true, suspendedAt: null },
+        select: {
+          id: true, displayName: true, kind: true, bio: true, photoUrl: true, logoUrl: true, yearsExperience: true, serviceAreas: true, specialties: true,
+          ratingAverage: true, ratingCount: true, dealsCompleted: true, badgeRemovedAt: true,
+          ownedListings: { where: LIVE_SALE, select: { slug: true, name: true, neighborhood: true }, take: 8 },
+          listedRentListings: { where: LIVE_RENT, select: { slug: true, name: true, neighborhood: true }, take: 8 },
+        },
+      });
+      if (!a) return { content: 'That agent is not listed on e-resi.', cards: [], error: true };
+      return {
+        cards: [{ ref, kind: 'agent', title: a.displayName, verified: !a.badgeRemovedAt, subtitle: a.serviceAreas.slice(0, 3).join(', ') || null, price: null, image: a.photoUrl ?? a.logoUrl, url: `${this.app}/agents/${a.id}` }],
+        content: JSON.stringify({
+          ref, name: a.displayName, type: a.kind === 'COMPANY' ? 'agency' : 'individual agent', bio: short(a.bio, 600), years_experience: a.yearsExperience,
+          areas: a.serviceAreas, specialties: a.specialties.map((x) => x.toLowerCase().replace(/_/g, ' ')),
+          rating: a.ratingCount ? `${a.ratingAverage.toFixed(1)} from ${a.ratingCount} reviews` : 'no reviews yet', deals_completed: a.dealsCompleted || null, verified_badge: !a.badgeRemovedAt,
+          for_sale: a.ownedListings.map((p) => ({ ref: `home:${p.slug}`, name: p.name, area: p.neighborhood })),
+          to_rent: a.listedRentListings.map((p) => ({ ref: `rental:${p.slug}`, name: p.name, area: p.neighborhood })),
+        }),
+      };
+    }
+    return { content: 'Use a ref from a search result, like "home:slug", "rental:slug", "agent:id" or "developer:id".', cards: [], error: true };
   }
 
   private async agents(q: z.infer<typeof AgentInput>): Promise<ToolOutcome> {
@@ -416,6 +533,188 @@ export class AdvisorTools {
         for_sale: { developments: sale.length, off_plan: offPlan, starting_prices_kes: s && { lowest: money(s.lowest), typical: money(s.median), highest: money(s.highest) } },
         to_rent: { listings: rent.length, monthly_rent_from_kes: r && { lowest: money(r.lowest), typical: money(r.median), highest: money(r.highest) } },
         priced_in_other_currencies: sale.filter((x) => x.currency !== 'KES').length || undefined,
+      }),
+    };
+  }
+
+  // ─── Smart journey ──────────────────────────────────────────────────────────
+
+  /** Every live home and rental, with what's needed to place it, price it and show it. */
+  private async liveStock() {
+    const [sale, rent] = await Promise.all([
+      this.prisma.property.findMany({
+        where: LIVE_SALE,
+        select: {
+          slug: true, name: true, neighborhood: true, city: true, heroImageUrl: true, priceFrom: true, priceTo: true, currency: true, status: true, updatedAt: true,
+          unitTypes: { select: { bedrooms: true, priceFrom: true } },
+        },
+      }),
+      this.prisma.rentListing.findMany({
+        where: LIVE_RENT,
+        select: {
+          slug: true, name: true, neighborhood: true, city: true, heroImageUrl: true, priceFrom: true, priceTo: true, currency: true, updatedAt: true,
+          rentUnits: { select: { bedrooms: true, pricePerMonth: true } },
+        },
+      }),
+    ]);
+    return { sale, rent };
+  }
+
+  private async match(q: z.infer<typeof MatchInput>): Promise<ToolOutcome> {
+    const work = q.work_place ? findWorkplace(q.work_place) : null;
+    const region = work?.region ?? q.region ?? 'nairobi';
+    const deal = q.deal ?? (q.max_budget ? (q.max_budget >= 1_500_000 ? 'buy' : 'rent') : null);
+    const pri = new Set(q.priorities ?? []);
+    const { sale, rent } = await this.liveStock();
+
+    // What each live listing costs for the bedrooms asked, in KES.
+    const saleRows = sale.filter((p) => p.currency === 'KES').map((p) => {
+      const fit = p.unitTypes.filter((u) => q.bedrooms === undefined || u.bedrooms >= q.bedrooms).map((u) => u.priceFrom ?? 0).filter((v) => v > 0);
+      const price = fit.length ? Math.min(...fit) : (q.bedrooms === undefined || !p.unitTypes.length ? p.priceFrom : null);
+      return { place: findPlace(p.neighborhood ?? ''), price, card: this.homeCard(p), at: p.updatedAt };
+    });
+    const rentRows = rent.filter((r) => r.currency === 'KES').map((r) => {
+      const fit = r.rentUnits.filter((u) => q.bedrooms === undefined || u.bedrooms >= q.bedrooms).map((u) => u.pricePerMonth ?? 0).filter((v) => v > 0);
+      const price = fit.length ? Math.min(...fit) : (q.bedrooms === undefined || !r.rentUnits.length ? r.priceFrom : null);
+      const card: Card = { ref: `rental:${r.slug}`, kind: 'rental', title: r.name, subtitle: [r.neighborhood, r.city].filter(Boolean).join(', '), price: r.priceFrom ? `${money(r.priceFrom, r.currency)} / month` : null, image: r.heroImageUrl, url: `${this.app}/rent/${r.slug}` };
+      return { place: findPlace(r.neighborhood ?? ''), price, card, at: r.updatedAt };
+    });
+    const pool = deal === 'rent' ? rentRows : deal === 'buy' ? saleRows : [...saleRows, ...rentRows];
+
+    const weight: Partial<Record<Factor, number>> = { security: 1, roads: 1, amenities: 1, schools: 0.6, community: 0.8, environment: 0.8, lifestyle: 0.6, quality: 1 };
+    if (work) weight.commute = 2;
+    if (q.max_budget) weight.budget = 3;
+    if (q.household === 'family') { weight.schools = 2; weight.environment = 1.3; weight.security = 1.5; }
+    if (q.household === 'single') { weight.lifestyle = 1.4; weight.amenities = 1.3; }
+    if (q.household === 'couple') { weight.lifestyle = 1.1; }
+    for (const p of pri) weight[p] = (weight[p] ?? 1) + 2.5;
+
+    const ranked = PLACES.filter((p) => p.region === region).map((place) => {
+      const mins = work ? commuteMinutes(place, work) : null;
+      const here = pool.filter((r) => r.place?.name === place.name && r.price);
+      const inBudget = here.filter((r) => (!q.max_budget || r.price! <= q.max_budget) && (!q.min_budget || r.price! >= q.min_budget * 0.8));
+      // Live homes in budget settle it; otherwise the area's rough typical prices decide.
+      const budget = !q.max_budget ? undefined
+        : inBudget.length ? 5 : bandScore(place, deal ?? 'buy', q.max_budget, q.bedrooms);
+      const scores: Partial<Record<Factor, number>> = { ...place.scores, ...(mins !== null && { commute: Math.round(commuteScore(mins) * 2) / 2 }), ...(budget !== undefined && { budget }) };
+      let got = 0; let max = 0;
+      for (const f of FACTORS) { const w = weight[f] ?? 0; const v = scores[f]; if (!w || v === undefined) continue; got += w * v; max += w * 5; }
+      // A budget the area can't meet outweighs everything else.
+      const fit = Math.round((got / max) * 100 * (budget !== undefined && budget < 2 ? 0.75 : 1));
+      const why = this.reasons(place, scores, weight, mins, work?.name ?? null, inBudget.length, deal);
+      const from = inBudget.length ? Math.min(...inBudget.map((r) => r.price!)) : null;
+      return { place, fit, mins, scores, why, homes: inBudget.length, from, best: inBudget.sort((a, b) => +b.at - +a.at).slice(0, 2).map((r) => r.card) };
+    }).sort((a, b) => b.fit - a.fit || b.homes - a.homes).slice(0, q.limit ?? 3);
+
+    // The best person to help in the top area.
+    let partner: Extract<View, { kind: 'journey' }>['partner'] = null;
+    let partnerArea: string | null = null;
+    const partnerCards: Card[] = [];
+    for (const r of ranked) {
+      if (partner) break;
+      const p = await this.partner({ area: r.place.name, deal: deal ?? undefined, max_budget: q.max_budget });
+      const data = JSON.parse(p.content) as { agents: { ref: string; name: string; verified_badge: boolean; why: string[] }[]; developers: { ref: string; name: string; verified_by_eresi: boolean; why: string[] }[] };
+      const a = data.agents[0]; const d = data.developers[0];
+      if (a) partner = { ref: a.ref, kind: 'agent', title: a.name, verified: a.verified_badge, reasons: a.why };
+      else if (d) partner = { ref: d.ref, kind: 'developer', title: d.name, verified: d.verified_by_eresi, reasons: d.why };
+      const c = partner && p.cards.find((x) => x.ref === partner!.ref); if (c) partnerCards.push(c);
+      if (partner) partnerArea = r.place.name;
+    }
+
+    const factors = FACTORS.filter((f) => (weight[f] ?? 0) > 0).map((key) => ({ key, label: FACTOR_LABEL[key] }));
+    const cards = [...ranked.flatMap((r) => r.best), ...partnerCards].slice(0, 6);
+    const view: View = {
+      kind: 'journey',
+      brief: {
+        work: work?.name ?? q.work_place ?? null, deal, budget: q.max_budget ? `${money(q.max_budget)}${deal === 'rent' ? ' a month' : ''}` : null,
+        bedrooms: q.bedrooms ?? null, household: q.household ?? null, priorities: [...pri].map((p) => FACTOR_LABEL[p]),
+      },
+      factors,
+      areas: ranked.map((r) => ({
+        name: r.place.name, fit: r.fit, commute: r.mins !== null ? `About ${r.mins} min to ${work!.name} at rush hour` : null, scores: r.scores, why: r.why,
+        homes: r.homes, from: r.from ? `${money(r.from)}${deal === 'rent' ? ' a month' : ''}` : null, summary: r.place.summary, refs: r.best.map((c) => c.ref),
+      })),
+      partner: partner && { ...partner, area: partnerArea },
+    };
+    return {
+      cards, view,
+      content: JSON.stringify({
+        note: 'Area scores (1–5) are e-resi’s general guide, not official statistics. Commute is a rough rush-hour drive. Homes and prices are live on e-resi now. Present the top areas with their fit, the reasons, and the homes; mention the suggested partner. Do not repeat every score.',
+        work_place: work?.name ?? (q.work_place ? `${q.work_place} (not recognised, commute not scored)` : null), deal,
+        ranked_areas: ranked.map((r) => ({
+          area: r.place.name, fit_percent: r.fit, commute_minutes: r.mins, reasons: r.why, watch_out: r.place.watch, best_for: r.place.bestFor,
+          live_homes_in_budget: r.homes, cheapest_in_budget: r.from ? money(r.from) : null, homes: r.best.map((c) => ({ ref: c.ref, name: c.title, price: c.price })),
+        })),
+        suggested_partner: partner && { ...partner, area: partnerArea },
+      }),
+    };
+  }
+
+  private reasons(place: Place, scores: Partial<Record<Factor, number>>, weight: Partial<Record<Factor, number>>, mins: number | null, work: string | null, homes: number, deal: string | null) {
+    const out: string[] = [];
+    if (mins !== null && work) out.push(`about ${mins} min to ${work}`);
+    if (homes) out.push(`${homes} home${homes === 1 ? '' : 's'} ${deal === 'rent' ? 'to rent' : 'for sale'} in budget on e-resi`);
+    const strong = (Object.keys(place.scores) as Factor[])
+      .filter((f) => (scores[f] ?? 0) >= 4).sort((a, b) => (weight[b] ?? 0) * (scores[b] ?? 0) - (weight[a] ?? 0) * (scores[a] ?? 0)).slice(0, 3);
+    for (const f of strong) out.push(`strong on ${FACTOR_LABEL[f].toLowerCase()}`);
+    return out.slice(0, 4);
+  }
+
+  private async profile({ area }: z.infer<typeof AreaInput>): Promise<ToolOutcome> {
+    const place = findPlace(area);
+    const live = JSON.parse((await this.area({ area: place?.name ?? area })).content) as {
+      for_sale: { developments: number; starting_prices_kes: { lowest: string } | null }; to_rent: { listings: number; monthly_rent_from_kes: { lowest: string } | null };
+    };
+    const liveView = { sale: live.for_sale.developments, rent: live.to_rent.listings, saleFrom: live.for_sale.starting_prices_kes?.lowest ?? null, rentFrom: live.to_rent.monthly_rent_from_kes?.lowest ?? null };
+    if (!place) return { cards: [], content: JSON.stringify({ area, profile: null, note: 'No written profile for this area yet; only live numbers.', live: liveView }) };
+    const keys = Object.keys(place.scores) as Factor[];
+    const view: View = {
+      kind: 'area', name: place.name, summary: place.summary, climate: place.climate, bestFor: place.bestFor, watch: place.watch,
+      factors: keys.map((key) => ({ key, label: FACTOR_LABEL[key] })), scores: place.scores, live: liveView,
+    };
+    return {
+      cards: [], view,
+      content: JSON.stringify({
+        area: place.name, summary: place.summary, best_for: place.bestFor, watch_out: place.watch, climate: place.climate,
+        scores_out_of_5: Object.fromEntries(keys.map((k) => [FACTOR_LABEL[k], place.scores[k as keyof typeof place.scores]])),
+        live_on_eresi: liveView, note: 'Scores are e-resi’s general guide, not official statistics. Suggest visiting at rush hour and at night before deciding.',
+      }),
+    };
+  }
+
+  private async partner(q: z.infer<typeof PartnerInput>): Promise<ToolOutcome> {
+    const focus = q.deal === 'rent' ? (q.kind === 'house' ? 'renting_houses' : 'renting_apartments')
+      : q.kind === 'land' ? 'land' : q.kind === 'commercial' ? 'commercial' : q.deal === 'buy' ? (q.kind === 'house' ? 'buying_houses' : 'buying_apartments') : 'any';
+    let a = await this.agents({ area: q.area, focus, limit: 3 });
+    if (!(JSON.parse(a.content) as { agents?: unknown[] }).agents?.length) a = await this.agents({ area: q.area, limit: 3 });
+    const agents = ((JSON.parse(a.content) as { agents?: unknown[] }).agents ?? []) as { ref: string; name: string; years_experience: number | null; rating: string; live_listings: number; verified_badge: boolean; areas: string[]; deals_completed?: number }[];
+    const d = q.deal === 'rent' ? null : await this.developers({ area: q.area, limit: 2 });
+    const devs = (d ? (JSON.parse(d.content) as { developers?: unknown[] }).developers ?? [] : []) as { ref: string; name: string; verified_by_eresi: boolean; founded: number | null; completed_projects: number | null; live_developments: { area: string | null }[] }[];
+    const year = new Date().getFullYear();
+    return {
+      cards: [...a.cards, ...(d?.cards ?? [])],
+      content: JSON.stringify({
+        area: q.area ?? null,
+        agents: agents.map((x) => ({
+          ...x,
+          why: [
+            x.verified_badge ? 'Verified by e-resi' : 'Identity checked by e-resi',
+            x.years_experience ? `${x.years_experience} years in property` : null,
+            x.rating !== 'no reviews yet' ? x.rating : null,
+            x.live_listings ? `${x.live_listings} live listing${x.live_listings === 1 ? '' : 's'}` : null,
+            q.area && x.areas.some((s) => s.toLowerCase().includes(q.area!.toLowerCase())) ? `Works in ${q.area}` : null,
+          ].filter(Boolean),
+        })),
+        developers: devs.map((x) => ({
+          ...x,
+          why: [
+            x.verified_by_eresi ? 'Verified by e-resi' : null,
+            x.founded ? `Building since ${x.founded} (${year - x.founded} years)` : null,
+            x.completed_projects ? `${x.completed_projects} completed projects` : null,
+            `${x.live_developments.length} live development${x.live_developments.length === 1 ? '' : 's'}${q.area ? ` incl. ${q.area}` : ''}`,
+          ].filter(Boolean),
+        })),
+        note: 'Ranked by trust (verification, reviews), experience and fit (live listings in the area). Suggest the person meets them and checks references.',
       }),
     };
   }

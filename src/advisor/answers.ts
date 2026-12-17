@@ -266,4 +266,114 @@ Each listing gets its own page with photos, tours, reels, enquiries, chat and vi
     keywords: ['photography', 'photos', 'drone', 'video', '3d tour', 'matterport', 'virtual tour', 'services', 'production'],
     answer: `Yes. See **/services** for photography, video, drone, 3D and VR tours and more. You ask for a quote, the team prices it, and you pay by M-Pesa or card. Agents and developers can also request them from their dashboard.`,
   },
+  {
+    key: 'tours-explained', question: 'How do 3D, cinematic and VR tours work?',
+    keywords: ['3d tour', 'vr tour', 'virtual reality', 'cinematic', 'virtual tour', '360', 'walkthrough', 'how do tours work', 'headset', 'digital twin'],
+    answer: `e-resi has three kinds of tour, and many listings have more than one:
+
+- **Cinematic tour:** a filmed walk through the home or development, like a short film. Press play and watch.
+- **3D tour:** a model of the space you move through yourself, room by room, on a phone or computer. Tap where you want to go, or switch to the floor-plan view.
+- **VR tour:** the same space at full scale in a VR headset, or in 360° on your phone by turning it around you.
+
+Off-plan homes can show a 3D or film version of the finished unit before it is built. You can also book a **live guided tour**: the agent or developer walks you through on a video call and answers questions as you go.`,
+  },
+  {
+    key: 'production-request', question: 'How do I order photos, film, drone or a 3D tour?',
+    keywords: ['production', 'order photos', 'photographer', 'videographer', 'drone shoot', 'book a shoot', 'request tour', '3d scan', 'cgi', 'render', 'film my property', 'services quote'],
+    answer: `Order production from **/services**, or from **Services** in your agent or developer dashboard:
+
+1. Pick what you need: photography, film, drone, 3D scanning, VR capture or CGI.
+2. Tell us about the property and when the site can be visited.
+3. The team sends a **quote first**. Once you accept it and pay the invoice (M-Pesa or card), the shoot is scheduled.
+4. The finished media goes straight onto your listing, and good work is showcased on e-resi.
+
+You keep ownership of your brand and property; e-resi may show the media on the platform.`,
+  },
+  {
+    key: 'sell-faster', question: 'How can I sell or let my listings faster on e-resi?',
+    keywords: ['sell faster', 'sell more', 'more leads', 'more enquiries', 'more views', 'discoverable', 'visibility', 'get found', 'marketing tips', 'grow sales', 'boost', 'nobody is enquiring', 'no leads'],
+    answer: `What moves listings fastest on e-resi:
+
+1. **Post reels and tag the listing.** Reels are where most buyers browse; a tagged reel sends them straight to the home.
+2. **Add a tour.** Cinematic, 3D or VR tours let diaspora and busy buyers decide without travelling.
+3. **Complete every detail:** unit types with prices, floor plans, a clear area description, amenities and the completion date. Filters only find what you fill in.
+4. **Great photos first.** A strong hero image and 15+ bright photos; order a shoot from /services if needed.
+5. **Get verified** so your blue check shows; buyers trust it.
+6. **Reply fast.** Answer chats and enquiries within the hour, and offer live guided tours.
+7. **Share your own link.** Developers: assign agents, each gets a personal tracked link. Agents: share your website and listing links on WhatsApp and social media.
+8. **Post construction updates** on off-plan projects; progress builds confidence.
+
+Your dashboard shows views, leads and enquiries per listing, so you can see what works.`,
+  },
+  {
+    key: 'agent-links', question: 'How do developer and agent partnerships work?',
+    keywords: ['partner', 'partnership', 'assign agent', 'agent link', 'ref link', 'referral link', 'many agents', 'multiple agents', 'track agents', 'agent performance'],
+    answer: `A developer can assign **several agents to one listing**. As soon as an agent is assigned, e-resi makes a **personal link** to the listing for them.
+
+- Buyers who arrive through an agent's link reach **that agent**: their chats, calls and enquiries go to them, and the listing shows them as the contact.
+- The developer sees each agent's **visits, leads and enquiries** side by side, so they know who is really selling.
+- Commission and terms are agreed between the developer and the agent; e-resi takes no commission.`,
+  },
+  {
+    key: 'reels-how', question: 'How do reels work on e-resi?',
+    keywords: ['reels', 'reel', 'short video', 'post a reel', 'tag listing', 'video feed', 'tiktok'],
+    answer: `Reels are short property videos in a feed at **/reels**.
+
+- **Buyers and tenants** scroll them and narrow the feed with filters (sale or rent, area, price, bedrooms). Each reel is tagged with its listing, so one tap opens the home to enquire, book a viewing or reserve.
+- **Agents and developers** post reels from their dashboard and tag the listing they show. People can like and comment, and you are told when they do.`,
+  },
+  {
+    key: 'agent-website', question: 'Can agents get their own website?',
+    keywords: ['agent website', 'my website', 'own website', 'domain', 'custom domain', 'template', 'personal site', 'website for agents'],
+    answer: `Yes. Every agent can publish a **website of their own** from the dashboard:
+
+- Pick a **template** (some premium ones are a one-time unlock).
+- Use a free **e-resi address** or connect **your own domain**.
+- Your e-resi **listings and reels appear on it automatically**, together with your story, services and contacts.
+- Share it with clients; enquiries from it come to you.
+
+Each development can also have a website of its own.`,
+  },
+  {
+    key: 'terms-summary', question: 'What are e-resi’s terms in short?',
+    keywords: ['terms', 'terms of service', 'terms and conditions', 'rules', 'agreement', 'commission', 'liability', 'reservation', 'is e-resi an agent'],
+    answer: `The terms in short (full text at **/terms**):
+
+- e-resi provides the tools; it is **not a party** to any sale or lease and is not an estate agent. Payments for units, deposits and rent go **directly between you and the seller or landlord**, never through e-resi.
+- **No commission** is taken on sales or lettings. Optional paid features (listing fees, agent fees, premium templates, domains, production) show their price before you commit.
+- Developers and agents are **verified** before they are listed, and must keep listings accurate.
+- **Reserving** a unit holds it for the period shown; it is not a contract of sale.
+- The Property Advisor gives **general information**, not legal or financial advice.
+- Kenyan law applies.`,
+  },
+  {
+    key: 'privacy-summary', question: 'How does e-resi use my data?',
+    keywords: ['privacy', 'my data', 'personal data', 'data protection', 'who sees my number', 'delete my data', 'gdpr', 'dpa', 'cookies'],
+    answer: `In short (full policy at **/privacy**), under Kenya's Data Protection Act:
+
+- Your details go to a developer, agent or owner **only when you contact them** (enquiry, viewing, chat, reservation, or leaving your number to see theirs).
+- Page visits are counted to show listings their interest; **individual records are seen only by e-resi admins**, and data is **never sold** or used for advertising.
+- Passwords are hashed; card numbers are never stored (payments run through Paystack and Safaricom).
+- Advisor questions are processed by Anthropic, which does not train on them. Don't share ID or bank numbers in chat.
+- You can ask to see, correct or delete your data at any time.`,
+  },
+  {
+    key: 'renting-on-eresi', question: 'How do I rent a home through e-resi?',
+    keywords: ['how to rent', 'renting process', 'find a rental', 'rent a house', 'rent an apartment', 'tenant', 'viewing rental', 'deposit rent'],
+    answer: `To rent through e-resi:
+
+1. Browse **/rent** or ask me, e.g. "2-bedroom in Kileleshwa under 120K".
+2. Watch the tour, then **book a viewing** or chat with the agent or landlord from the listing.
+3. Agree terms with them directly: rent, deposit (often one to two months), lease length and who pays service charge.
+4. Read the lease before paying, pay only to the landlord's or agency's official account, and keep receipts.
+
+Tell me where you work and what matters to you, and I can suggest the best areas first.`,
+  },
+  {
+    key: 'smart-journey', question: 'Can you help me choose where to live?',
+    keywords: ['where should i live', 'where to live', 'best area', 'which area', 'help me choose', 'relocating', 'moving to nairobi', 'close to work', 'recommend an area'],
+    answer: `Yes. Tell me **where you'll work or study**, your **budget**, whether you'll **buy or rent**, and what matters most (security, short commute, schools, quiet, social life, roads and lighting, amenities). I'll score the neighbourhoods for you, show the live homes that fit in each, and suggest the best agent or developer to help there.
+
+For example: "I start a job in Westlands, budget KES 120K a month, I want somewhere safe and quiet."`,
+  },
 ];

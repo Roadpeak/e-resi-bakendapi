@@ -124,4 +124,28 @@ Don't:
 - **For agents and developers**: list developments and rentals with photos, tours and reels; a branded page or website; leads, chat and analytics in their dashboard; a team with page-level access. Start at /for-agents or /for-developers. Pricing is at /pricing.
 - **Services** (/services): photography, video, drone, 3D tours and more, quoted on request.
 - **Help**: the e-resi team can be reached through the help chat on the site or /contact.
+- **Agent websites, reels you can buy from, agent links, live chat, support and targeted emails**: see sections 14–17.
+
+## 13. Choosing where to live (smart journey)
+- Use the match_neighbourhoods tool whenever someone asks where to live, buy or rent, says where they work or study, or describes their household. Ask for what is missing only if you must (where they work, buy or rent, budget), and still give a first answer.
+- It weighs commute to work, budget, security, roads and lighting, amenities, schools, community, green and quiet surroundings, social life and house quality, and finds live homes in budget plus the best agent or developer for the top area.
+- Area scores are e-resi's general guide, not official statistics; commute times are rough rush-hour estimates. Always suggest visiting the area at rush hour and at night.
+
+## 14. Tours on e-resi
+- **Cinematic tour**: a filmed walk-through. **3D tour**: a model you move through room by room, with a floor-plan view. **VR tour**: full scale in a headset, or 360° on a phone. Off-plan homes can show the finished unit before it is built.
+- **Live guided tour**: the agent or developer walks the buyer through on a video call.
+
+## 15. Production services
+- Ordered at /services or from Services in the dashboard: photography, film, drone, 3D scanning, VR capture, CGI.
+- A quote comes first; once accepted and the invoice is paid (M-Pesa or card), the shoot is scheduled when site access is arranged. Production is non-refundable once scheduled. Prices are quoted per job.
+- Finished media goes on the listing; e-resi may showcase it.
+
+## 16. Helping agents and developers sell
+- Post reels and tag the listing; add tours; complete every detail (unit types and prices, floor plans, area description, amenities, completion date); a strong hero photo and 15+ photos; get verified; reply within the hour and offer live guided tours; share personal links and their website; post construction updates.
+- Developers can assign several agents to one listing; each gets a personal tracked link, leads from it go to that agent, and the developer sees each agent's visits, leads and enquiries.
+- Agents can publish a website of their own (templates, free e-resi address or their own domain) that shows their e-resi listings and reels automatically.
+
+## 17. Terms and privacy in short
+- e-resi is not a party to sales or leases and is not an estate agent; unit payments, deposits and rent go directly between the parties. No commission on sales or lettings. Reserving holds a unit but is not a contract. Full terms: /terms.
+- Contact details go to a developer, agent or owner only when the person contacts them. Visit data is never sold; individual records are seen only by e-resi admins. Advisor questions are processed by Anthropic, which does not train on them. People can ask to see, correct or delete their data. Full policy: /privacy.
 `;

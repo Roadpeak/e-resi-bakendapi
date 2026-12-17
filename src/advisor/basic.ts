@@ -6,7 +6,8 @@
  * and the question is kept for the team to answer.
  */
 import type { PrismaService } from '../prisma/prisma.service.js';
-import { money, type AdvisorTools, type Card } from './tools.js';
+import { money, type AdvisorTools, type Card, type View } from './tools.js';
+import { findWorkplace } from './places.js';
 
 export interface Filters {
   deal?: 'buy' | 'rent';
@@ -17,7 +18,8 @@ export interface Filters {
   stage?: 'off_plan' | 'ready';
   kind?: 'apartment' | 'house' | 'commercial' | 'land';
 }
-export interface BasicReply { text: string; cards: Card[]; matched: string | null; answered: boolean; filters?: Filters }
+export interface BasicReply { text: string; cards: Card[]; matched: string | null; answered: boolean; filters?: Filters; view?: View }
+export type Stage = 'journey' | 'area' | 'partner' | null;
 export interface AnswerDoc { id: string; question: string; keywords: string[]; answer: string }
 
 const STOP = new Set(('a an the and or of to in on for at by with from is are was be been it its this that these those i me my we our you your can could should would will do does did how what which who why when where there here as if about into than then so any some much many more most very please tell know want need get give find like just also up out kenya kenyan nairobi e resi eresi'
@@ -132,11 +134,28 @@ export class BasicAdvisor {
     }
     if (found.length) f.areas = found;
 
+    // Where they work or study, for the smart journey.
+    const workAt = text.match(/\b(?:work(?:ing)?|job|office|employed|stud(?:y|ying)|campus|posted|based|starting)\b[a-z ]{0,20}?\b(?:in|at|near|around|on)\s+(?:the\s+)?([a-z][a-z .'-]{1,30}?)(?=[,.?!;]|\s(?:and|but|with|for|so|i|where|under|on|from|budget|a|my|which|what|can|should)\b|\s*$)/);
+    const work = workAt ? findWorkplace(workAt[1]) : null;
+    const priorities = ([
+      [/\b(safe|safety|secure|security|crime)\b/, 'security'], [/\b(quiet|green|calm|peaceful|nature|trees|clean air|noise)\b/, 'environment'],
+      [/\b(school|schools|kids|children)\b/, 'schools'], [/\b(nightlife|restaurants|social|fun|vibe|vibrant|lively|bars)\b/, 'lifestyle'],
+      [/\b(roads?|lighting|street ?lights?|access|tarmac)\b/, 'roads'], [/\b(amenities|shops|shopping|malls?|hospitals?|gym)\b/, 'amenities'],
+      [/\b(community|neighbou?rs|friendly)\b/, 'community'], [/\b(quality|finish|finishes|modern|well built|new build)\b/, 'quality'],
+      [/\b(commute|close to (my )?(work|office)|near (my )?(work|office)|traffic)\b/, 'commute'],
+    ] as [RegExp, string][]).filter(([re]) => re.test(text)).map(([, k]) => k);
+    const household = /\b(family|kids|children|my son|my daughter)\b/.test(text) ? 'family' : /\b(wife|husband|partner|couple|spouse|fiance)\b/.test(text) ? 'couple' : /\b(alone|single|by myself|just me)\b/.test(text) ? 'single' : undefined;
+    const journeyCue = /\b(where (should|can|do|would) (i|we) (live|stay|rent|buy|move|settle)|best (area|areas|place|places|neighbou?rhoods?|location|estate)s? (to|for)|which (area|areas|neighbou?rhood|part of|estate)|recommend (an? )?(area|neighbou?rhood|place|estate)|where to (live|stay|settle)|reloca\w*|moving to|move to|good area|ideal area|suits? me|fit for me|nikae wapi|niishi wapi)\b/.test(text);
     const homeWords = /\b(apartment|apartments|flat|flats|house|houses|home|homes|villa|villas|townhouse|maisonette|bedroom|bedrooms|bed|studio|bedsitter|penthouse|property|properties|unit|units|plot|land|office|shop|rental|rentals|listing|listings|nyumba|chumba|vyumba)\b/.test(text);
     const searchVerb = /\b(find|show|looking|look for|search|need|want|available|recommend|list|options|which|any|got|have|nataka|natafuta|tafuta|nipe|onyesha|kuna)\b/.test(text);
     const asking = /^\s*(how|what|why|is|are|can|should|do|does|when|explain|tell me about|whats)\b/.test(text);
+    const areaQ = !!f.areas && f.areas.length === 1 && !(f.max ?? f.min) && f.bedrooms === undefined && !searchVerb
+      && /\b(what is|whats|how is|hows|tell me about|is|describe|about)\b.*\b(like|safe|secure|good|nice|okay|ok|area|neighbou?rhood|live|living)\b|\b(living in|life in|lifestyle in)\b/.test(text);
+    const partnerQ = /\b(agent|agents|agency|developer|developers|builder|wakala)\b/.test(text)
+      && /\b(best|right|good|trusted|trustworthy|reliable|recommend\w*|who should|help me|honest|experienced|top)\b/.test(text);
     return {
-      text, f, homeWords, searchVerb, asking,
+      text, f, homeWords, searchVerb, asking, work, priorities, household, areaQ, partnerQ,
+      journey: journeyCue || (!!work && (/\b(live|stay|rent|buy|move|house|home|apartment|place)\b/.test(text) || !!(f.max ?? f.min))),
       agents: /\b(agent|agents|agency|agencies|broker|brokers|realtor|realtors|wakala)\b/.test(text),
       developers: /\b(developer|developers|builder|builders|construction compan\w*)\b/.test(text),
       prices: /\b(price|prices|cost|costs|how much|average|expensive|cheap|affordable|going rate|bei)\b/.test(text),
@@ -188,10 +207,19 @@ export class BasicAdvisor {
 
   // ─── Answering ────────────────────────────────────────────────────────────
 
+  /** Which thinking animation suits a question, before it is answered. */
+  async stage(question: string): Promise<Stage> {
+    const r = await this.read(question);
+    return r.journey ? 'journey' : r.areaQ ? 'area' : r.partnerQ ? 'partner' : null;
+  }
+
   async reply(question: string, ctx: { answers: AnswerDoc[]; guide: string; previous?: Filters; about?: string }): Promise<BasicReply> {
     const r = await this.read(question);
     if (r.greeting) return { text: GREETING, cards: [], matched: 'greeting', answered: true };
     if (r.thanks) return { text: 'You’re welcome! Ask me anything else about homes or property in Kenya.', cards: [], matched: 'thanks', answered: true };
+    if (r.journey) return this.journey(r.f, r.work?.name, r.priorities, r.household);
+    if (r.areaQ) return this.profile(r.f.areas![0]);
+    if (r.partnerQ) return this.partner(r.f);
 
     const m = this.match(question, ctx.answers, ctx.guide);
     const answerScore = m?.answer?.score ?? 0;
@@ -230,6 +258,49 @@ export class BasicAdvisor {
     if (m && answerScore >= 4) return { text: m.answer!.a.answer, cards: [], matched: `answer:${m.answer!.a.id}`, answered: true };
     if (strength >= 1 && (r.homeWords || f.areas)) return this.search(f);
     return { text: NOT_SURE, cards: [], matched: null, answered: false };
+  }
+
+  private async journey(f: Filters, work: string | undefined, priorities: string[], household?: string): Promise<BasicReply> {
+    const res = await this.tools.run('match_neighbourhoods', {
+      work_place: work, deal: f.deal, max_budget: f.max, min_budget: f.min, bedrooms: f.bedrooms || undefined, priorities, household,
+    });
+    const v = res.view;
+    if (res.error || !v || v.kind !== 'journey' || !v.areas.length) return { text: NOT_SURE, cards: [], matched: null, answered: false };
+    const lines = v.areas.map((a, i) => `${i + 1}. **${a.name}**, ${a.fit}% fit${a.why.length ? `: ${a.why.join(', ').replace(/^./, (c) => c.toLowerCase())}` : ''}.${a.refs.length ? ` ${a.refs.map((x) => `[[${x}]]`).join(' ')}` : ''}`);
+    const partner = v.partner ? `\n\nTo help you in **${v.partner.area ?? v.areas[0].name}**: **${v.partner.title}** [[${v.partner.ref}]], ${v.partner.reasons.slice(0, 3).join(', ').replace(/^./, (c) => c.toLowerCase())}.` : '';
+    const missing = [!work && 'where you’ll work', !f.deal && 'whether you’ll buy or rent', !f.max && 'your budget'].filter(Boolean) as string[];
+    const ask = missing.length ? `\n\nTell me ${missing.join(', ').replace(/, ([^,]*)$/, ' and $1')} and I’ll sharpen this.` : '';
+    return {
+      text: `Your best fits${v.brief.work ? ` for working in ${v.brief.work}` : ''}:\n\n${lines.join('\n')}${partner}\n\nScores are e-resi’s general guide to each area and commutes are rough rush-hour estimates. Visit at rush hour and at night before you decide.${ask}`,
+      cards: res.cards, matched: 'journey', answered: true, view: v, filters: { ...f, areas: [v.areas[0].name] },
+    };
+  }
+
+  private async profile(area: string): Promise<BasicReply> {
+    const res = await this.tools.run('neighbourhood_profile', { area });
+    const v = res.view;
+    if (!v || v.kind !== 'area') return this.prices({ areas: [area] });
+    const live = [v.live.sale ? `${v.live.sale} for sale${v.live.saleFrom ? ` from ${v.live.saleFrom}` : ''}` : null, v.live.rent ? `${v.live.rent} to rent${v.live.rentFrom ? ` from ${v.live.rentFrom} a month` : ''}` : null].filter(Boolean);
+    return {
+      text: `**${v.name}**: ${v.summary}\n\n- **Best for:** ${v.bestFor}\n- **Watch out for:** ${v.watch}\n- **Weather:** ${v.climate}${live.length ? `\n- **On e-resi now:** ${live.join(', ')}` : ''}\n\nAsk “show me homes in ${v.name}” to see them, or tell me where you work and I’ll compare it with other areas.`,
+      cards: [], matched: 'area', answered: true, view: v, filters: { areas: [v.name] },
+    };
+  }
+
+  private async partner(f: Filters): Promise<BasicReply> {
+    const res = await this.tools.run('recommend_partner', { area: f.areas?.[0], deal: f.deal, kind: f.kind, max_budget: f.max });
+    const d = JSON.parse(res.content) as { agents: { ref: string; name: string; why: string[] }[]; developers: { ref: string; name: string; why: string[] }[] };
+    if (!d.agents.length && !d.developers.length) return { text: 'There are no verified agents or developers listed for that yet. Browse /agents and /developers, or ask our team in the help chat.', cards: [], matched: 'partner', answered: true };
+    const row = (x: { ref: string; name: string; why: string[] }) => `- **${x.name}** [[${x.ref}]]: ${x.why.join(', ').replace(/^./, (c) => c.toLowerCase())}`;
+    const where = f.areas?.[0] ? ` in ${f.areas[0]}` : '';
+    return {
+      text: [
+        d.agents.length ? `**Agents**${where}, ranked by trust, experience and fit:\n\n${d.agents.map(row).join('\n')}` : null,
+        d.developers.length ? `**Developers**${where}:\n\n${d.developers.map(row).join('\n')}` : null,
+        'Meet them, ask for references and see their past work before you commit.',
+      ].filter(Boolean).join('\n\n'),
+      cards: res.cards, matched: 'partner', answered: true, filters: f,
+    };
   }
 
   private describe(content: string, cards: Card[]): BasicReply {
@@ -347,14 +418,17 @@ const GREETING = `Hi! I’m the e-resi Property Advisor. I can:
 
 - **Find homes** to buy or rent: tell me the area, budget and bedrooms.
 - **Find agents and developers** in an area.
-- **Explain** buying, renting, mortgages, taxes and the checks to do before you pay.
+- **Choose where to live:** tell me where you work, your budget and what matters to you, and I’ll score the neighbourhoods and find homes and the right agent.
+- **Explain** buying, renting, mortgages, taxes, tours, and the checks to do before you pay.
+- **Help agents and developers** sell faster and get found.
 
 What are you looking for?`;
 
 const NOT_SURE = `I’m not sure about that one yet. I can help with:
 
 - **Finding homes**, e.g. “2-bedroom in Kilimani under KES 15M” or “rentals in Westlands under 100K”.
-- **Agents and developers**, e.g. “agents in Lavington”.
+- **Where to live**, e.g. “I work in Upper Hill, where should I rent for 80K?”
+- **Agents and developers**, e.g. “best agent in Lavington”.
 - **Buying, renting and mortgages**, e.g. “how much is stamp duty?” or “can foreigners buy property?”.
 
 For anything else, our team can help through the help chat.`;

@@ -5,7 +5,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { resolveAppUrl } from '../common/app-url.js';
 import { DEFAULT_GUIDE } from './guide.js';
-import { AdvisorTools, TOOLS, TOOL_LABEL, type Card } from './tools.js';
+import { AdvisorTools, TOOLS, TOOL_LABEL, TOOL_STAGE, type Card, type View } from './tools.js';
 import { BasicAdvisor, type Filters } from './basic.js';
 import { BUILT_IN_ANSWERS } from './answers.js';
 
@@ -21,13 +21,20 @@ export type AdvisorMode = 'auto' | 'ai' | 'basic';
 const REF = /\[\[((?:home|rental|agent|developer):[A-Za-z0-9_-]+)\]\]/g;
 
 type Msg = Anthropic.Beta.BetaMessageParam;
-export interface TranscriptEntry { role: 'user' | 'assistant'; text: string; cards?: Card[]; links?: Record<string, { title: string; url: string }>; at: string; mode?: 'ai' | 'basic'; filters?: Filters }
+export interface TranscriptEntry { role: 'user' | 'assistant'; text: string; cards?: Card[]; links?: Record<string, { title: string; url: string }>; at: string; mode?: 'ai' | 'basic'; filters?: Filters; view?: View }
 export interface Who { userId: string | null; firstName?: string | null; ip: string }
 export type Emit = (event: Record<string, unknown>) => void;
 
 const PERSONA = `You are the e-resi Property Advisor, a friendly expert on property in Kenya, working inside e-resi.com, a Kenyan property platform with immersive tours.
 
-Who you help: buyers, investors, tenants, and people curious about property in Kenya. Answer in the language they write in (English or Swahili).
+Who you help: buyers, investors, tenants, people curious about property in Kenya, and the agents and developers who sell on e-resi. Answer in the language they write in (English or Swahili).
+
+What you are best at:
+- The smart journey: when someone asks where to live, buy or rent, mentions where they work or study, their family, or what matters to them (security, commute, schools, quiet, social life, roads and lighting, amenities, community, house quality, weather), call match_neighbourhoods and guide them to the best-fit areas, homes and the right agent or developer. Explain the trade-offs between the top areas in a few lines.
+- Neighbourhoods: use neighbourhood_profile for what an area is like to live in, and area_snapshot for its live prices.
+- People: use recommend_partner to suggest the best agent or developer by trust, experience and fit; use listing_details with an agent: or developer: ref to tell someone what a developer has built and is building, or what an agent handles.
+- e-resi itself: tours (cinematic, 3D, VR, live guided), production services, reels, agent websites, developer and agent partnerships, terms and privacy. Use the guide.
+- Agents and developers: coach them to sell faster and be found (reels tagged to listings, tours, complete details, photos, verification, fast replies, personal links, websites, construction updates).
 
 How to answer:
 - Be warm, plain-spoken and brief. Lead with the answer, then the useful detail. Use short paragraphs and short bullet lists; no long essays, no tables unless asked.
@@ -197,6 +204,7 @@ export class AdvisorService {
     let outcome = 'ok';
     let failure: string | null = null;
     let retries = 0;
+    let view: View | undefined;
 
     if (!useAi) outcome = 'skipped';
     else try {
@@ -243,10 +251,11 @@ export class AdvisorService {
         if (roundText) { emit({ type: 'reset' }); answer = ''; }
         const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
         for (const call of calls) {
-          emit({ type: 'status', text: TOOL_LABEL[call.name] ?? 'Looking that up…' });
+          emit({ type: 'status', text: TOOL_LABEL[call.name] ?? 'Looking that up…', ...(TOOL_STAGE[call.name] && { stage: TOOL_STAGE[call.name] }) });
           usedTools.push(call.name);
           const r = await this.tools.run(call.name, call.input);
           for (const c of r.cards) { known.set(c.ref, c); cards.push(c); }
+          if (r.view) view = r.view;
           Object.assign(links, this.linksIn(r.content));
           results.push({ type: 'tool_result', tool_use_id: call.id, content: r.content, ...(r.error && { is_error: true }) });
         }
@@ -291,13 +300,13 @@ export class AdvisorService {
           turns: { increment: 1 }, costMicros: { increment: costMicros },
           ...(finished && {
             messages: [...history, ...turnMessages] as unknown as object,
-            transcript: [...transcript, { role: 'user', text, at: now }, { role: 'assistant', text: final, cards: [...shown, ...extra], links: turnLinks, at: now, mode: 'ai' }] as unknown as object,
+            transcript: [...transcript, { role: 'user', text, at: now }, { role: 'assistant', text: final, cards: [...shown, ...extra], links: turnLinks, at: now, mode: 'ai', ...(view && { view }) }] as unknown as object,
           }),
         },
       }),
     ]).catch((e) => this.logger.error(`Saving advisor turn: ${(e as Error).message}`));
 
-    if (finished) emit({ type: 'done', text: final, cards: [...shown, ...extra], links: turnLinks, mode: 'ai' });
+    if (finished) emit({ type: 'done', text: final, cards: [...shown, ...extra], links: turnLinks, mode: 'ai', ...(view && { view }) });
     else if (outcome === 'refused') emit({ type: 'error', code: 'refused', message: 'I can’t help with that one. Ask me anything about buying, renting or investing in property in Kenya.' });
     else if (outcome !== 'cancelled') emit({ type: 'error', code: 'failed', message: 'Something went wrong on our side. Please ask again.' });
   }
@@ -307,7 +316,8 @@ export class AdvisorService {
     conv: { id: string }; who: Who; vk: string; text: string; about?: string; history: Msg[]; transcript: TranscriptEntry[];
     failure: string | null; usage: { input: number; output: number; cacheRead: number; cacheWrite: number }; usedTools: string[];
   }, emit: Emit) {
-    emit({ type: 'status', text: 'Looking that up…' });
+    const stage = await this.basic.stage(t.text).catch(() => null);
+    emit({ type: 'status', text: stage === 'journey' ? 'Scoring neighbourhoods for you…' : stage === 'area' ? 'Reading the neighbourhood…' : stage === 'partner' ? 'Finding the right agent and developer…' : 'Looking that up…', ...(stage && { stage }) });
     const previous = [...t.transcript].reverse().find((e) => e.role === 'assistant' && e.filters)?.filters;
     const answers = await this.answers();
     const guide = (await this.guide()).body;
@@ -335,13 +345,13 @@ export class AdvisorService {
           turns: { increment: 1 }, costMicros: { increment: cost },
           // Plain text in the model's history too, so the AI can carry on the conversation later.
           messages: [...t.history, { role: 'user', content: t.text }, { role: 'assistant', content: reply.text.replace(/\s?\[\[[^\]]+\]\]/g, '') }] as unknown as object,
-          transcript: [...t.transcript, { role: 'user', text: t.text, at: now }, { role: 'assistant', text: reply.text, cards: reply.cards, links, at: now, mode: 'basic', filters: reply.filters }] as unknown as object,
+          transcript: [...t.transcript, { role: 'user', text: t.text, at: now }, { role: 'assistant', text: reply.text, cards: reply.cards, links, at: now, mode: 'basic', filters: reply.filters, ...(reply.view && { view: reply.view }) }] as unknown as object,
         },
       }),
       ...(answerId ? [this.prisma.advisorAnswer.updateMany({ where: { id: answerId }, data: { hits: { increment: 1 } } })] : []),
     ]).catch((e) => this.logger.error(`Saving basic advisor turn: ${(e as Error).message}`));
     emit({ type: 'text', text: reply.text });
-    emit({ type: 'done', text: reply.text, cards: reply.cards, links, mode: 'basic' });
+    emit({ type: 'done', text: reply.text, cards: reply.cards, links, mode: 'basic', ...(reply.view && { view: reply.view }) });
   }
 
   // ─── Data room ────────────────────────────────────────────────────────────
