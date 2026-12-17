@@ -39,8 +39,9 @@ import { AppExchangeDto } from './dto/app-exchange.dto.js';
  * the user their sign-in. Only these two are ever accepted, so a tampered
  * value cannot mint a developer or agent account.
  */
-function parseOAuthRole(state: string): 'INVESTOR' | 'TENANT' {
-  return state.split('|')[0].toUpperCase() === 'TENANT' ? 'TENANT' : 'INVESTOR';
+function parseOAuthRole(state: string): 'INVESTOR' | 'TENANT' | 'LANDLORD' {
+  const r = state.split('|')[0].toUpperCase();
+  return r === 'TENANT' || r === 'LANDLORD' ? r : 'INVESTOR';
 }
 
 /** The phone app's PKCE challenge, when the app started this sign-in. */

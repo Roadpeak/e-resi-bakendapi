@@ -17,6 +17,8 @@ enum UserRole {
   DEVELOPER
   AGENT
   ADMIN
+  /// A home owner letting their own unit or house, without an agency.
+  LANDLORD
 }
 
 /// An agent is either a registered company or a sole practitioner. The two
@@ -119,6 +121,8 @@ enum RentListingStatus {
   PARTIALLY_AVAILABLE
   FULLY_LET
   ARCHIVED
+  /// A landlord's listing waiting for its one-time listing fee. Not public.
+  PENDING_PAYMENT
 }
 
 enum MediaType {
@@ -1520,6 +1524,12 @@ model RentListing {
   unitOwnershipId String?         @unique
   unitOwnership   UnitOwnership?  @relation(fields: [unitOwnershipId], references: [id], onDelete: SetNull)
 
+  /// A landlord's own listing (role LANDLORD): the building it's in when that
+  /// building isn't on e-resi, and its one-time listing fee.
+  buildingName         String?
+  landlordFeeInvoiceId String?
+  landlordFeePaidAt    DateTime?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -2502,6 +2512,8 @@ enum InvoiceKind {
   AGENT_TEMPLATE
   /// One-time unlock of property reels for an agent or developer.
   REELS_UNLOCK
+  /// A landlord's one-time fee to put a rental live.
+  LANDLORD_LISTING
   /// Custom production work, billed from an accepted service-request quote.
   SERVICE_REQUEST
 }
@@ -3623,4 +3635,20 @@ model Translation {
   createdAt DateTime @default(now())
 
   @@unique([lang, hash])
+}
+
+/// What a listing was, kept when it is deleted for good, so its old links
+/// can still say "no longer available" and point to homes like it.
+model DeletedListing {
+  id        String   @id @default(cuid())
+  slug      String   @unique
+  /// home or rental
+  kind      String
+  name      String
+  neighborhood String?
+  city      String?
+  imageUrl  String?
+  ownerName String?
+  ownerHref String?
+  deletedAt DateTime @default(now())
 }

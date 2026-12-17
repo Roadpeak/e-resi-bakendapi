@@ -75,7 +75,7 @@ export class NeighborhoodsService {
   private async rentedAreas(): Promise<Map<string, number>> {
     const grouped = await this.prisma.rentListing.groupBy({
       by: ['neighborhood'],
-      where: { status: { not: 'ARCHIVED' } },
+      where: { status: { notIn: ['ARCHIVED', 'PENDING_PAYMENT'] } },
       _count: { _all: true },
     });
     const map = new Map<string, number>();

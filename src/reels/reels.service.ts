@@ -32,6 +32,7 @@ const OWNER_SELECT = {
   developer: { select: { id: true, companyName: true, logoUrl: true, kybStatus: true, badgeRemovedAt: true } },
   property: { select: { id: true, slug: true, name: true, priceFrom: true, currency: true, heroImageUrl: true, neighborhood: true, city: true } },
   rentListing: { select: { id: true, slug: true, name: true, priceFrom: true, currency: true, heroImageUrl: true, neighborhood: true, city: true } },
+  owner: { select: { id: true, firstName: true, avatarUrl: true, role: true } },
 } as const;
 
 /** Just enough to narrow reels down by place and price. */
@@ -87,7 +88,10 @@ export class ReelsService implements OnModuleInit {
       where: { userId }, select: { id: true, reelsUnlockedAt: true, reelsInvoiceId: true },
     });
     if (dev) return { kind: 'DEVELOPER' as const, ...dev };
-    throw new ForbiddenException('Reels are for agents and developers');
+    // Landlords post reels free, always tagged to one of their live listings.
+    const u = await this.prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
+    if (u?.role === 'LANDLORD') return { kind: 'LANDLORD' as const, id: userId, reelsUnlockedAt: new Date(0), reelsInvoiceId: null };
+    throw new ForbiddenException('Reels are for agents, developers and landlords');
   }
 
   private async fee(userId?: string) {
@@ -96,7 +100,8 @@ export class ReelsService implements OnModuleInit {
     return Number.isFinite(n) && n > 0 ? n : 0;
   }
 
-  private async markUnlocked(kind: 'AGENT' | 'DEVELOPER', id: string, invoiceId?: string) {
+  private async markUnlocked(kind: 'AGENT' | 'DEVELOPER' | 'LANDLORD', id: string, invoiceId?: string) {
+    if (kind === 'LANDLORD') return;
     const data = { reelsUnlockedAt: new Date(), ...(invoiceId && { reelsInvoiceId: invoiceId }) };
     if (kind === 'AGENT') await this.prisma.agentProfile.update({ where: { id }, data });
     else await this.prisma.developerProfile.update({ where: { id }, data });
@@ -104,6 +109,7 @@ export class ReelsService implements OnModuleInit {
 
   async state(userId: string) {
     const o = await this.ownerOf(userId);
+    if (o.kind === 'LANDLORD') return { unlocked: true, price: 0, currency: await this.pricing.platformCurrency(), invoice: null, landlord: true };
     const [price, currency] = await Promise.all([this.fee(userId), this.pricing.platformCurrency()]);
     // Made free after they were invoiced: they are in.
     if (!o.reelsUnlockedAt && price === 0) {
@@ -139,7 +145,7 @@ export class ReelsService implements OnModuleInit {
       notes: `${UNLOCK_NOTE}${o.kind}:${o.id}`,
     });
     if (o.kind === 'AGENT') await this.prisma.agentProfile.update({ where: { id: o.id }, data: { reelsInvoiceId: inv.id } });
-    else await this.prisma.developerProfile.update({ where: { id: o.id }, data: { reelsInvoiceId: inv.id } });
+    else if (o.kind === 'DEVELOPER') await this.prisma.developerProfile.update({ where: { id: o.id }, data: { reelsInvoiceId: inv.id } });
     return this.state(userId);
   }
 
@@ -170,6 +176,13 @@ export class ReelsService implements OnModuleInit {
       ]);
       const sale = [...own, ...assigned.map((a) => a.property)].filter((p, i, arr) => arr.findIndex((x) => x.id === p.id) === i);
       return this.shapeLinkable(sale, rentals);
+    }
+    if (o.kind === 'LANDLORD') {
+      // Only listings that are live (paid, or free while the fee is off) can carry a reel.
+      const rentals = await this.prisma.rentListing.findMany({
+        where: { ownerId: userId, managerKind: 'OWNER', status: { in: ['AVAILABLE', 'PARTIALLY_AVAILABLE', 'FULLY_LET'] } }, select: rentSel, take: 200,
+      });
+      return this.shapeLinkable([], rentals);
     }
     const [sale, rentals] = await Promise.all([
       this.prisma.property.findMany({ where: { developerId: o.id }, select: propSel, take: 200 }),
@@ -203,10 +216,11 @@ export class ReelsService implements OnModuleInit {
     const st = await this.state(userId);
     if (!st.unlocked) throw new ForbiddenException('Unlock property reels to start posting');
     const link = await this.resolveLink(userId, dto.propertyId, dto.rentListingId);
+    if (o.kind === 'LANDLORD' && !link) throw new BadRequestException('Tag the listing this reel shows. Reels need a live listing.');
     const created = await this.prisma.reel.create({
       data: {
         ownerUserId: userId,
-        ...(o.kind === 'AGENT' ? { agentId: o.id } : { developerId: o.id }),
+        ...(o.kind === 'AGENT' ? { agentId: o.id } : o.kind === 'DEVELOPER' ? { developerId: o.id } : {}),
         videoUrl: deliveryUrl(dto.videoUrl, dto.trimStartSec),
         thumbnailUrl: dto.thumbnailUrl ?? posterFor(dto.videoUrl, dto.trimStartSec),
         caption: dto.caption?.trim() || null,
@@ -505,7 +519,9 @@ export class ReelsService implements OnModuleInit {
       ? { kind: 'AGENT' as const, id: r.agent.id, name: r.agent.displayName, imageUrl: r.agent.photoUrl ?? r.agent.logoUrl, href: `/agents/${r.agent.id}`, verified: r.agent.kybStatus === 'APPROVED' && !r.agent.badgeRemovedAt }
       : r.developer
         ? { kind: 'DEVELOPER' as const, id: r.developer.id, name: r.developer.companyName, imageUrl: r.developer.logoUrl, href: `/developers/${r.developer.id}`, verified: r.developer.kybStatus === 'APPROVED' && !r.developer.badgeRemovedAt }
-        : null;
+        : r.owner?.role === 'LANDLORD'
+          ? { kind: 'LANDLORD' as const, id: r.owner.id, name: `${r.owner.firstName} · Landlord`, imageUrl: r.owner.avatarUrl, href: link?.href ?? '/rent', verified: false }
+          : null;
     return {
       id: r.id, videoUrl: deliveryUrl(r.videoUrl), hlsUrl: hlsUrl(deliveryUrl(r.videoUrl)), thumbnailUrl: r.thumbnailUrl, caption: r.caption, durationSec: r.durationSec,
       trimStartSec: r.videoUrl.includes('res.cloudinary.com') ? null : r.trimStartSec,
@@ -722,7 +738,7 @@ export class ReelsService implements OnModuleInit {
     const [sale, rentals] = await Promise.all([
       this.prisma.property.findMany({ where: { ...name, status: { in: ['ACTIVE', 'OFF_PLAN', 'SOLD_OUT'] } }, select: sel, orderBy: { name: 'asc' }, take: 20 }),
       this.prisma.rentListing.findMany({
-        where: { ...name, status: { not: 'ARCHIVED' } }, select: { ...sel, property: { select: { category: true } } }, orderBy: { name: 'asc' }, take: 20,
+        where: { ...name, status: { notIn: ['ARCHIVED', 'PENDING_PAYMENT'] } }, select: { ...sel, property: { select: { category: true } } }, orderBy: { name: 'asc' }, take: 20,
       }),
     ]);
     return this.shapeLinkable(sale, rentals);
@@ -735,7 +751,7 @@ export class ReelsService implements OnModuleInit {
     const sale = dto.propertyId
       ? await this.prisma.property.findFirst({ where: { id: dto.propertyId, status: { in: ['ACTIVE', 'OFF_PLAN', 'SOLD_OUT'] } }, select: sel }) : null;
     const rent = dto.rentListingId
-      ? await this.prisma.rentListing.findFirst({ where: { id: dto.rentListingId, status: { not: 'ARCHIVED' } }, select: { ...sel, property: { select: { category: true } } } }) : null;
+      ? await this.prisma.rentListing.findFirst({ where: { id: dto.rentListingId, status: { notIn: ['ARCHIVED', 'PENDING_PAYMENT'] } }, select: { ...sel, property: { select: { category: true } } } }) : null;
     if ((dto.propertyId && !sale) || (dto.rentListingId && !rent)) throw new NotFoundException('Listing not found, or not public');
     const place = sale ?? rent;
     const row = await this.prisma.reel.update({

@@ -1,6 +1,6 @@
 import { PRIVATE_DEVELOPER } from '../properties/property-owner.js';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { PropertyCategory, RentListingStatus, UserRole } from '@prisma/client';
+import { PropertyCategory, RentListingStatus, RentManagerKind, UserRole } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   MANAGED_BY_ERESI, PUBLIC_MANAGED_SELECT, managedAsDeveloper, managedCreate,
@@ -187,14 +187,14 @@ export class RentListingsService {
     const guide = await this.prisma.neighborhood.findUnique({ where: { slug: areaSlug }, select: { name: true } });
     if (!guide) return null;
     const rows = await this.prisma.rentListing.findMany({
-      where: { status: { not: RentListingStatus.ARCHIVED }, neighborhood: { not: null } },
+      where: { status: { notIn: [RentListingStatus.ARCHIVED, RentListingStatus.PENDING_PAYMENT] }, neighborhood: { not: null } },
       distinct: ['neighborhood'],
       select: { neighborhood: true },
     });
     return rows.map((r) => r.neighborhood as string).filter((n) => areasMatch(n, guide.name));
   }
 
-  async findAll(pagination: PaginationDto, city?: string, q?: string, category?: PropertyCategory, area?: string) {
+  async findAll(pagination: PaginationDto, city?: string, q?: string, category?: PropertyCategory, area?: string, landlord = false) {
     let spellings: string[] | null = null;
     if (area) {
       spellings = await this.areaSpellings(area);
@@ -203,9 +203,11 @@ export class RentListingsService {
       }
     }
     const where: Record<string, unknown> = {
-      status: { not: RentListingStatus.ARCHIVED },
+      status: { notIn: [RentListingStatus.ARCHIVED, RentListingStatus.PENDING_PAYMENT] },
       ...(spellings && { neighborhood: { in: spellings } }),
       ...(city && { city: { contains: city, mode: 'insensitive' } }),
+      // Let straight by the owner, with no agent in between.
+      ...(landlord && { managerKind: RentManagerKind.OWNER, ownerId: { not: null } }),
       // In-development listings take their kind from the building; standalone
       // ones carry their own.
       ...(category && { OR: [{ category }, { property: { category } }] }),
@@ -233,6 +235,7 @@ export class RentListingsService {
           listedByAgent: { select: { displayName: true, photoUrl: true } },
           // Call / WhatsApp buttons on the browse cards reach whoever runs the letting.
           managingAgent: { select: { id: true, displayName: true, photoUrl: true, logoUrl: true, phone: true, whatsapp: true, kybStatus: true, badgeRemovedAt: true } },
+          owner: { select: { firstName: true, avatarUrl: true } },
           rentUnits: { select: { label: true, pricePerMonth: true, available: true, total: true, bedrooms: true, bathrooms: true, sqm: true, furnishing: true } },
           media: {
             orderBy: { order: 'asc' },
@@ -248,8 +251,9 @@ export class RentListingsService {
     ]);
 
     return {
-      data: data.map(({ property, managed, ...listing }) => ({
+      data: data.map(({ property, managed, owner, ...listing }) => ({
         ...listing,
+        ...landlordOf(listing, owner),
         developer: listing.developer ?? (managed && !listing.listedByAgentId ? managedAsDeveloper(managed) : null),
         ...(listing.hideExactLocation && { latitude: null, longitude: null }),
         media: listing.media.length > 0 ? listing.media : (property?.media ?? []),
@@ -295,12 +299,16 @@ export class RentListingsService {
         rentUnits: true,
         media: { orderBy: { order: 'asc' } },
         inquiries: false,
+        owner: { select: { firstName: true, avatarUrl: true } },
       },
     });
     if (!found || found.status === 'ARCHIVED') throw new NotFoundException('Rent listing not found');
-    const { managed, ...own } = found;
+    // Waiting for its listing fee: only its landlord sees it.
+    if (found.status === 'PENDING_PAYMENT' && !(viewer && found.ownerId === viewer.id) && viewer?.role !== 'ADMIN') throw new NotFoundException('Rent listing not found');
+    const { managed, owner, ...own } = found;
     const listing = {
       ...own,
+      ...landlordOf(own, owner),
       // Tells the portals whose it is.
       canManage: Boolean(viewer && await this.assertOwner(found.id, viewer.id, viewer.role).then(() => true, () => false)),
       // Run by e-resi: the landlord or developer whose details the team entered.
@@ -548,4 +556,14 @@ export class RentListingsService {
     await this.prisma.rentUnit.delete({ where: { id: rentUnitId } });
     return { message: 'Rent unit removed' };
   }
+}
+
+/**
+ * A home let straight by its owner gets the "Landlord listing" tag, and the
+ * owner's first name and photo as who you deal with. Never their surname or
+ * number: the number is behind the contact gate like everyone else's.
+ */
+function landlordOf(l: { managerKind: RentManagerKind; ownerId: string | null; managingAgentId: string | null }, owner: { firstName: string; avatarUrl: string | null } | null) {
+  const landlord = l.managerKind === RentManagerKind.OWNER && !!l.ownerId && !l.managingAgentId;
+  return { landlord, landlordName: landlord ? owner?.firstName ?? null : null, landlordAvatar: landlord ? owner?.avatarUrl ?? null : null };
 }

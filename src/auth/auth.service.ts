@@ -279,7 +279,7 @@ export class AuthService {
       avatarUrl?: string;
       emailVerified: boolean;
     },
-    role: 'INVESTOR' | 'TENANT',
+    role: 'INVESTOR' | 'TENANT' | 'LANDLORD',
     res: Response,
   ): Promise<{ accessToken: string; user: SafeUser }> {
     let user = await this.prisma.user.findUnique({ where: { email: profile.email } });

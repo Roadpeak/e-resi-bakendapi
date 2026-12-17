@@ -52,7 +52,7 @@ export class GoogleOAuthGuard extends AuthGuard('google') {
       // Only these two are offered; the callback re-validates rather than
       // trusting whatever comes back. An internal return path rides along
       // (e.g. an agent website's "chat" button → straight into that chat).
-      state: `${role === 'TENANT' ? 'TENANT' : 'INVESTOR'}${next || app ? `|${next ? Buffer.from(next).toString('base64url') : ''}` : ''}${app ? `|${app}` : ''}`,
+      state: `${role === 'TENANT' || role === 'LANDLORD' ? role : 'INVESTOR'}${next || app ? `|${next ? Buffer.from(next).toString('base64url') : ''}` : ''}${app ? `|${app}` : ''}`,
     };
   }
 }

@@ -35,7 +35,7 @@ export class MediaController {
   // Agents upload verification documents and profile photos through the same
   // path, so restricting this to developers would push them onto the
   // memory-bound server route.
-  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN, UserRole.LANDLORD)
   @ApiOperation({
     summary: 'Signed parameters for uploading straight to Cloudinary. Returns '
       + 'direct=false when Cloudinary is unconfigured, in which case the client '
@@ -49,7 +49,7 @@ export class MediaController {
 
   @Post('parts')
   @ApiBearerAuth()
-  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN, UserRole.LANDLORD)
   @ApiOperation({ summary: 'Start uploading a large file in parts' })
   startParts(@CurrentUser() user: { id: string; role: string }, @Body() dto: StartPartsDto) {
     return this.service.startParts(user.id, dto, user.role);
@@ -57,7 +57,7 @@ export class MediaController {
 
   @Post('parts/put')
   @ApiBearerAuth()
-  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN, UserRole.LANDLORD)
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: PART_BYTES + 1 } }))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Send one part. Safe to send again if the connection dropped.' })
@@ -72,7 +72,7 @@ export class MediaController {
 
   @Post('parts/finish')
   @ApiBearerAuth()
-  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN, UserRole.LANDLORD)
   @ApiOperation({ summary: 'Put the parts together. Returns the stored file’s URL.' })
   finishParts(@CurrentUser() user: { id: string }, @Body() dto: FinishPartsDto) {
     return this.service.finishParts(user.id, dto);
@@ -80,7 +80,7 @@ export class MediaController {
 
   @Post('parts/abort')
   @ApiBearerAuth()
-  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN, UserRole.LANDLORD)
   @ApiOperation({ summary: 'Give up on an upload and discard what was sent' })
   abortParts(@CurrentUser() user: { id: string }, @Body() dto: TicketDto) {
     return this.service.abortParts(user.id, dto.ticket);
@@ -107,7 +107,7 @@ export class MediaController {
 
   @Post('upload')
   @ApiBearerAuth()
-  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN, UserRole.LANDLORD)
   // Fallback path only — clients presign and upload straight to Cloudinary,
   // which is what makes multi-gigabyte videos possible. This route buffers the
   // whole file in memory, so its ceiling stays modest on purpose: raising it
@@ -187,7 +187,7 @@ export class MediaController {
   // ─── Rent listing media ────────────────────────────────────────────────────
 
   @Post('rent-listings/:id')
-  @Roles(UserRole.DEVELOPER, UserRole.ADMIN, UserRole.AGENT, UserRole.BUYER, UserRole.INVESTOR, UserRole.TENANT)
+  @Roles(UserRole.DEVELOPER, UserRole.ADMIN, UserRole.AGENT, UserRole.BUYER, UserRole.INVESTOR, UserRole.TENANT, UserRole.LANDLORD)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Developer: attach a media record to a rent listing' })
   addToRentListing(

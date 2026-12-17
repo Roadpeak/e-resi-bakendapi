@@ -113,6 +113,8 @@ function readyToMoveIn(): Prisma.PropertyWhereInput {
   };
 }
 
+import { rememberDeletedProperty } from './gone.js';
+
 @Injectable()
 export class PropertiesService {
   private readonly logger = new Logger(PropertiesService.name);
@@ -404,7 +406,7 @@ export class PropertiesService {
         tourSections3D: { include: { scenes: true }, orderBy: { order: 'asc' } },
         tourScenesVR: { orderBy: { order: 'asc' } },
         constructionUpdates: { orderBy: { date: 'desc' }, take: 5 },
-        rentListings: { where: { status: { not: 'ARCHIVED' } } },
+        rentListings: { where: { status: { notIn: ['ARCHIVED', 'PENDING_PAYMENT'] } } },
         _count: { select: { savedBy: true, inquiries: true } },
       },
     });
@@ -893,6 +895,7 @@ export class PropertiesService {
       if (property.status === PropertyStatus.DRAFT) {
         await clearDeleteBlockers(tx, property.id);
       }
+      await rememberDeletedProperty(tx as never, slug);
       await tx.property.delete({ where: { slug } });
     });
 

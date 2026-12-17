@@ -18,44 +18,44 @@ export class ReelsController {
   // ── Owner (agents and developers; staff act as their employer) ──
 
   @Get('me/state')
-  @Roles(UserRole.AGENT, UserRole.DEVELOPER)
+  @Roles(UserRole.AGENT, UserRole.DEVELOPER, UserRole.LANDLORD)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Owner: whether reels are unlocked, the price, and any open unlock invoice' })
   state(@CurrentUser() user: { id: string }) { return this.reels.state(user.id); }
 
   @Post('me/unlock')
-  @Roles(UserRole.AGENT, UserRole.DEVELOPER)
+  @Roles(UserRole.AGENT, UserRole.DEVELOPER, UserRole.LANDLORD)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Owner: unlock reels (free at once, or issues a one-time invoice)' })
   unlock(@CurrentUser() user: { id: string }) { return this.reels.unlock(user.id); }
 
   @Get('me/linkable')
-  @Roles(UserRole.AGENT, UserRole.DEVELOPER)
+  @Roles(UserRole.AGENT, UserRole.DEVELOPER, UserRole.LANDLORD)
   @ApiBearerAuth()
   linkable(@CurrentUser() user: { id: string }) { return this.reels.linkable(user.id); }
 
   @Get('me')
-  @Roles(UserRole.AGENT, UserRole.DEVELOPER)
+  @Roles(UserRole.AGENT, UserRole.DEVELOPER, UserRole.LANDLORD)
   @ApiBearerAuth()
   mine(@CurrentUser() user: { id: string }) { return this.reels.mine(user.id); }
 
   @Get('me/:id/coach')
-  @Roles(UserRole.AGENT, UserRole.DEVELOPER)
+  @Roles(UserRole.AGENT, UserRole.DEVELOPER, UserRole.LANDLORD)
   @ApiBearerAuth()
   coach(@CurrentUser() user: { id: string }, @Param('id') id: string) { return this.reels.coach(user.id, id); }
 
   @Post()
-  @Roles(UserRole.AGENT, UserRole.DEVELOPER)
+  @Roles(UserRole.AGENT, UserRole.DEVELOPER, UserRole.LANDLORD)
   @ApiBearerAuth()
   create(@CurrentUser() user: { id: string }, @Body() dto: CreateReelDto) { return this.reels.create(user.id, dto); }
 
   @Patch(':id')
-  @Roles(UserRole.AGENT, UserRole.DEVELOPER)
+  @Roles(UserRole.AGENT, UserRole.DEVELOPER, UserRole.LANDLORD)
   @ApiBearerAuth()
   update(@CurrentUser() user: { id: string }, @Param('id') id: string, @Body() dto: UpdateReelDto) { return this.reels.update(user.id, id, dto); }
 
   @Delete(':id')
-  @Roles(UserRole.AGENT, UserRole.DEVELOPER)
+  @Roles(UserRole.AGENT, UserRole.DEVELOPER, UserRole.LANDLORD)
   @ApiBearerAuth()
   remove(@CurrentUser() user: { id: string }, @Param('id') id: string) { return this.reels.remove(user.id, id); }
 

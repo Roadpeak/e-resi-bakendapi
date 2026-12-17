@@ -81,6 +81,8 @@ const mediaList = (hero: string | null, media: { url: string; thumbnailUrl: stri
   for (const m of media) if (!out.some((o) => o.url === m.url)) out.push({ url: m.url, thumb: m.thumbnailUrl });
   return out.slice(0, 12);
 };
+/** Let straight by its owner, with no agent. */
+const isLandlord = (r: { managerKind: string; ownerId: string | null; managingAgentId: string | null }) => r.managerKind === 'OWNER' && !!r.ownerId && !r.managingAgentId;
 const short = (s: string | null | undefined, max: number) => (s ? (s.length > max ? `${s.slice(0, max).trim()}…` : s) : null);
 const areaFilter = (areas?: string[]) =>
   areas?.length ? areas.map((a) => ({ neighborhood: { contains: a.trim(), mode: 'insensitive' as const } })) : null;
@@ -102,6 +104,7 @@ const RentInput = z.object({
   min_rent: z.number().nonnegative().optional(), max_rent: z.number().positive().optional(),
   min_bedrooms: z.number().int().min(0).max(10).optional(),
   furnished: z.enum(['furnished', 'unfurnished', 'any']).optional(),
+  landlord_only: z.boolean().optional(),
   text: z.string().max(80).optional(), limit: Limit,
 });
 const DetailInput = z.object({ ref: z.string().max(200) });
@@ -157,7 +160,7 @@ export const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'search_rentals',
-    description: 'Search homes to rent on e-resi. Returns name, area, monthly rent, bedrooms, furnishing, and a ref to link it.',
+    description: 'Search homes to rent on e-resi. Returns name, area, monthly rent, bedrooms, furnishing, who lets it (a landlord directly, an agent, or the developer), and a ref to link it. Set landlord_only for homes let straight by their owner, with no agent.',
     eager_input_streaming: true,
     input_schema: {
       type: 'object',
@@ -168,6 +171,7 @@ export const TOOLS: Anthropic.Tool[] = [
         max_rent: { type: 'number', description: 'Highest monthly rent in KES.' },
         min_bedrooms: { type: 'integer' },
         furnished: { type: 'string', enum: ['furnished', 'unfurnished', 'any'] },
+        landlord_only: { type: 'boolean', description: 'Only homes let directly by their landlord (no agent).' },
         text: { type: 'string' },
         limit: limitProp,
       },
@@ -352,26 +356,28 @@ export class AdvisorTools {
     if (q.min_bedrooms) and.push({ rentUnits: { some: { bedrooms: { gte: q.min_bedrooms } } } });
     if (q.furnished === 'furnished') and.push({ OR: [{ furnishing: { in: ['FURNISHED', 'SEMI_FURNISHED'] } }, { rentUnits: { some: { furnishing: { in: ['FURNISHED', 'SEMI_FURNISHED'] } } } }] });
     if (q.furnished === 'unfurnished') and.push({ furnishing: 'UNFURNISHED' });
+    if (q.landlord_only) and.push({ managerKind: 'OWNER', ownerId: { not: null }, managingAgentId: null });
     if (q.text) and.push({ OR: [{ name: { contains: q.text, mode: 'insensitive' } }, { description: { contains: q.text, mode: 'insensitive' } }] });
     const rows = await this.prisma.rentListing.findMany({
       where: { AND: and }, take: q.limit ?? 4, orderBy: [{ isFeatured: 'desc' }, { updatedAt: 'desc' }],
       select: {
         slug: true, name: true, neighborhood: true, city: true, heroImageUrl: true, priceFrom: true, priceTo: true, currency: true,
-        furnishing: true, availableFrom: true, minLeaseTerm: true, hideExactLocation: true,
+        furnishing: true, availableFrom: true, minLeaseTerm: true, hideExactLocation: true, managerKind: true, ownerId: true, managingAgentId: true,
         rentUnits: { select: { label: true, bedrooms: true, pricePerMonth: true, available: true }, orderBy: { pricePerMonth: 'asc' }, take: 6 },
       },
     });
     const total = await this.prisma.rentListing.count({ where: { AND: and } });
     return {
       cards: rows.map((r) => ({
-        ref: `rental:${r.slug}`, kind: 'rental' as const, title: r.name, subtitle: [r.neighborhood, r.city].filter(Boolean).join(', '),
+        ref: `rental:${r.slug}`, kind: 'rental' as const, title: r.name, subtitle: [r.neighborhood, r.city].filter(Boolean).join(', ') + (isLandlord(r) ? ' · Landlord' : ''),
         price: r.priceFrom ? `${money(r.priceFrom, r.currency)} / month` : null, image: r.heroImageUrl, url: `${this.app}/rent/${r.slug}`,
       })),
       content: JSON.stringify({
         total_matching: total,
         rentals: rows.map((r) => ({
           ref: `rental:${r.slug}`, name: r.name, area: r.neighborhood, city: r.city,
-          rent_per_month: range(r.priceFrom, r.priceTo, r.currency), furnishing: r.furnishing.toLowerCase().replace('_', '-'),
+          rent_per_month: range(r.priceFrom, r.priceTo, r.currency),
+          let_by: isLandlord(r) ? 'the landlord directly (no agent)' : r.managerKind === 'AGENT' ? 'an agent' : 'the developer or their team', furnishing: r.furnishing.toLowerCase().replace('_', '-'),
           available_from: r.availableFrom?.toISOString().slice(0, 10) ?? 'now', min_lease_months: r.minLeaseTerm,
           units: r.rentUnits.map((u) => `${u.label}: ${u.bedrooms} bed, ${money(u.pricePerMonth, r.currency)}/month${u.available ? '' : ' (let)'}`),
         })),

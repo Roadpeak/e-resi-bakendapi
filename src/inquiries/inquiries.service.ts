@@ -57,11 +57,13 @@ export class InquiriesService {
       where: { id: dto.rentListingId! },
       select: {
         managerKind: true, managingAgent: { select: { phone: true, whatsapp: true } }, listedByAgent: { select: { phone: true, whatsapp: true } },
-        developer: { select: { phone: true, whatsapp: true } }, managed,
+        developer: { select: { phone: true, whatsapp: true } }, managed, owner: { select: { phone: true } },
       },
     });
     const m = r?.managed?.status === 'MANAGED' && r.managed.showContact ? r.managed : null;
-    const c = pick(r?.managerKind === 'AGENT' ? r.managingAgent : null, r?.listedByAgent, r?.developer, m);
+    // A landlord letting their own home answers their own phone.
+    const landlord = r?.managerKind === 'OWNER' && r.owner?.phone ? { phone: r.owner.phone, whatsapp: r.owner.phone } : null;
+    const c = pick(landlord, r?.managerKind === 'AGENT' ? r.managingAgent : null, r?.listedByAgent, r?.developer, m);
     return { phone: c?.phone ?? null, whatsapp: c?.whatsapp ?? c?.phone ?? null };
   }
 
@@ -111,13 +113,15 @@ export class InquiriesService {
         property: { select: { name: true, developer: { select: { userId: true } }, listedByAgent: { select: { userId: true } } } },
         rentListing: {
           select: {
-            name: true, managerKind: true,
+            name: true, managerKind: true, ownerId: true,
             developer: { select: { userId: true } },
             managingAgent: { select: { userId: true } },
           },
         },
       },
     });
+    // A home its landlord lets themselves: the lead is theirs.
+    const landlordUserId = inquiry.rentListing?.managerKind === 'OWNER' ? inquiry.rentListing.ownerId ?? undefined : undefined;
 
     // Tell the developer — this is an automatic lead for them.
     const ownerAgentUserId = inquiry.property?.listedByAgent?.userId;
@@ -126,7 +130,7 @@ export class InquiriesService {
     const rentalAgentUserId = inquiry.rentListing?.managerKind === 'AGENT'
       ? inquiry.rentListing.managingAgent?.userId
       : undefined;
-    const developerUserId = rentalAgentUserId ?? inquiry.property?.developer?.userId ?? inquiry.rentListing?.developer?.userId ?? ownerAgentUserId;
+    const developerUserId = rentalAgentUserId ?? landlordUserId ?? inquiry.property?.developer?.userId ?? inquiry.rentListing?.developer?.userId ?? ownerAgentUserId;
     if (developerUserId) {
       const where = inquiry.property?.name ?? inquiry.rentListing?.name ?? 'your listing';
       await this.events.newLeadForDeveloper(developerUserId, {
@@ -135,7 +139,7 @@ export class InquiriesService {
         body: `${dto.name} sent an inquiry about ${where}${dto.phone ? ` · ${dto.phone}` : ''}.`,
         resourceId: inquiry.id,
         resourceType: 'Inquiry',
-      }, ownerAgentUserId && !inquiry.property?.developer ? '/agent/leads' : undefined);
+      }, landlordUserId && developerUserId === landlordUserId ? '/account/leads' : ownerAgentUserId && !inquiry.property?.developer ? '/agent/leads' : undefined);
     }
 
     await this.events.newInquiry(

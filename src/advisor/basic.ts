@@ -11,6 +11,8 @@ import { findWorkplace } from './places.js';
 
 export interface Filters {
   deal?: 'buy' | 'rent';
+  /** Only homes let straight by their landlord. */
+  landlord?: boolean;
   areas?: string[];
   max?: number;
   min?: number;
@@ -146,6 +148,7 @@ export class BasicAdvisor {
     // A big amount means buying; a small one means monthly rent.
     if (!f.deal && (f.max ?? f.min)) f.deal = (f.max ?? f.min)! >= 2_000_000 ? 'buy' : 'rent';
 
+    if (/\b(landlords?|owners? directly|direct(ly)? from (the )?owners?|from the owner|no agents?|without (an )?agents?|no commission|mwenye nyumba)\b/.test(text)) { f.landlord = true; f.deal = 'rent'; }
     if (/\boff ?-?plan\b|under construction/.test(text)) f.stage = 'off_plan';
     else if (/\b(ready|completed|move in)\b/.test(text)) f.stage = 'ready';
     if (/\b(house|houses|villa|villas|townhouse|townhouses|maisonette|maisonettes|bungalow)\b/.test(text)) f.kind = 'house';
@@ -184,7 +187,7 @@ export class BasicAdvisor {
     return {
       text, f, homeWords, searchVerb, asking, work, priorities, household, areaQ, partnerQ,
       journey: journeyCue || (!!work && (/\b(live|stay|rent|buy|move|house|home|apartment|place)\b/.test(text) || !!(f.max ?? f.min))),
-      agents: /\b(agent|agents|agency|agencies|broker|brokers|realtor|realtors|wakala)\b/.test(text),
+      agents: !f.landlord && /\b(agent|agents|agency|agencies|broker|brokers|realtor|realtors|wakala)\b/.test(text),
       developers: /\b(developer|developers|builder|builders|construction compan\w*)\b/.test(text),
       prices: /\b(price|prices|cost|costs|how much|average|expensive|cheap|affordable|going rate|bei)\b/.test(text),
       greeting: /^\s*(hi|hello|hey|hallo|habari|mambo|niaje|sasa|good (morning|afternoon|evening)|jambo)\b[\s!.?]*$/.test(text),
@@ -381,7 +384,7 @@ export class BasicAdvisor {
     const rent = f.deal === 'rent';
     const tool = rent ? 'search_rentals' : 'search_homes_for_sale';
     const base = rent
-      ? { areas: f.areas, min_bedrooms: f.bedrooms || undefined, limit: 4 }
+      ? { areas: f.areas, min_bedrooms: f.bedrooms || undefined, landlord_only: f.landlord || undefined, limit: 4 }
       : { areas: f.areas, min_bedrooms: f.bedrooms || undefined, stage: f.stage, kind: f.kind, limit: 4 };
     const money = rent ? { min_rent: f.min, max_rent: f.max } : { min_price: f.min, max_price: f.max };
     const tries: [Record<string, unknown>, string | null][] = [
@@ -471,6 +474,7 @@ function describeAsk(f: Filters, rent: boolean) {
   return [
     f.bedrooms ? `${f.bedrooms}-bedroom ${kind}` : f.bedrooms === 0 ? `studio ${kind}` : kind,
     rent ? (f.bedrooms ? 'to rent' : '') : f.stage === 'off_plan' ? 'off-plan' : 'for sale',
+    f.landlord ? 'straight from landlords' : '',
     f.areas?.length ? `in ${f.areas.join(' or ')}` : '',
     f.min && f.max ? `between ${money(f.min)} and ${money(f.max)}${rent ? ' a month' : ''}` : f.max ? `up to ${money(f.max)}${rent ? ' a month' : ''}` : f.min ? `from ${money(f.min)}${rent ? ' a month' : ''}` : '',
   ].filter(Boolean).join(' ');

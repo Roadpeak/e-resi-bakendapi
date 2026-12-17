@@ -8,6 +8,8 @@ import { PlatformEventsService } from '../notifications/platform-events.service.
 import { PaginationDto } from '../common/dto/pagination.dto.js';
 
 import { DomainsService } from '../domains/domains.service.js';
+import { rememberDeletedProperty } from '../properties/gone.js';
+
 @Injectable()
 export class AdminPropertiesService {
   constructor(
@@ -274,6 +276,7 @@ export class AdminPropertiesService {
 
     await this.prisma.$transaction(async (tx) => {
       if (isDraft) await clearDeleteBlockers(tx, property.id);
+      await rememberDeletedProperty(tx as never, slug);
       await tx.property.delete({ where: { slug } });
     });
 

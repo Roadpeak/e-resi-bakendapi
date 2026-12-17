@@ -254,6 +254,7 @@ export class AdminUsersService {
       BUYER: { label: 'a buyer account', next: 'You can save homes, book viewings and chat with developers and agents.', path: '/account', cta: 'Open your account' },
       INVESTOR: { label: 'an investor account', next: 'You can save homes, book viewings and chat with developers and agents.', path: '/account', cta: 'Open your account' },
       TENANT: { label: 'a tenant account', next: 'You can save rentals, book viewings and chat with landlords and agents.', path: '/account', cta: 'Open your account' },
+      LANDLORD: { label: 'a landlord account', next: 'You can list your unit or house for rent in a few minutes, add photos and post reels. Tenants reach you straight from your listing.', path: '/account/listings', cta: 'List your home' },
     };
     const w = what[role];
     if (!w) return;

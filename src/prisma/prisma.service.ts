@@ -35,6 +35,7 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get unit() { return prismaInstance.unit; }
   get unitType() { return prismaInstance.unitType; }
   get rentListing() { return prismaInstance.rentListing; }
+  get deletedListing() { return prismaInstance.deletedListing; }
   get rentUnit() { return prismaInstance.rentUnit; }
   get mediaAsset() { return prismaInstance.mediaAsset; }
   get cinematicScene() { return prismaInstance.cinematicScene; }
