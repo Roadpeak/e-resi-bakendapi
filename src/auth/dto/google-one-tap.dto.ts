@@ -10,8 +10,8 @@ export class GoogleOneTapDto {
   credential: string;
 
   /** Account type for a NEW account; existing accounts keep theirs. */
-  @ApiPropertyOptional({ enum: ['INVESTOR', 'TENANT'] })
+  @ApiPropertyOptional({ enum: ['INVESTOR', 'TENANT', 'LANDLORD'] })
   @IsOptional()
-  @IsIn(['INVESTOR', 'TENANT'])
-  role?: 'INVESTOR' | 'TENANT';
+  @IsIn(['INVESTOR', 'TENANT', 'LANDLORD'])
+  role?: 'INVESTOR' | 'TENANT' | 'LANDLORD';
 }

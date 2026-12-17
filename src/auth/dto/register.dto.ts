@@ -38,11 +38,11 @@ export class RegisterDto {
   @MaxLength(72)
   password: string;
 
-  @ApiProperty({ enum: ['DEVELOPER', 'AGENT', 'INVESTOR', 'TENANT'] })
-  @IsIn(['DEVELOPER', 'AGENT', 'INVESTOR', 'TENANT'], {
-    message: 'role must be one of: DEVELOPER, AGENT, INVESTOR, TENANT',
+  @ApiProperty({ enum: ['DEVELOPER', 'AGENT', 'INVESTOR', 'TENANT', 'LANDLORD'] })
+  @IsIn(['DEVELOPER', 'AGENT', 'INVESTOR', 'TENANT', 'LANDLORD'], {
+    message: 'role must be one of: DEVELOPER, AGENT, INVESTOR, TENANT, LANDLORD',
   })
-  role: 'DEVELOPER' | 'AGENT' | 'INVESTOR' | 'TENANT';
+  role: 'DEVELOPER' | 'AGENT' | 'INVESTOR' | 'TENANT' | 'LANDLORD';
 
   @ApiPropertyOptional({ example: '+254712345678' })
   @IsOptional()
