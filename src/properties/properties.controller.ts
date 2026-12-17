@@ -2,6 +2,7 @@ import { parseNear } from './near.util.js';
 import { Throttle } from '@nestjs/throttler';
 import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard.js';
 import {
+  NotFoundException,
   BadRequestException,
   Body,
   Controller,
@@ -28,6 +29,8 @@ import { SupportThrottlerGuard } from '../support/support-throttler.guard.js';
 import { PlaceNameService } from './place-name.service.js';
 import { NearbyPlacesService } from './nearby-places.service.js';
 import { PropertiesService } from './properties.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { goneListing } from './gone.js';
 
 @ApiTags('Properties')
 @Controller('properties')
@@ -36,6 +39,7 @@ export class PropertiesController {
     private readonly propertiesService: PropertiesService,
     private readonly nearby: NearbyPlacesService,
     private readonly places: PlaceNameService,
+    private readonly prisma: PrismaService,
   ) {}
 
   @Public()
@@ -153,6 +157,16 @@ export class PropertiesController {
     @CurrentUser() user: { id: string; role: UserRole },
   ) {
     return this.propertiesService.domainCheck(slug, user.id, user.role);
+  }
+
+  /** A taken-down listing (development or rental) by its old link: what it was and live homes like it. 404 when there was never one. */
+  @Public()
+  @Get('gone/:slug')
+  @ApiOperation({ summary: 'Public: what an archived listing was, and similar live homes' })
+  async gone(@Param('slug') slug: string) {
+    const g = await goneListing(this.prisma, slug);
+    if (!g) throw new NotFoundException('No taken-down listing at that address');
+    return g;
   }
 
   @Public()
