@@ -499,6 +499,7 @@ model DeveloperProfile {
 
   /// Listings e-resi created and handed over to this account.
   receivedListings ManagedListing[]
+  exchangeCampaigns ExchangeCampaign[]
 }
 
 /// A letting/sales agent — either a registered company or an individual
@@ -1376,6 +1377,7 @@ model Property {
   @@index([city])
   @@index([listedByAgentId])
   @@index([isFeatured])
+  exchangeCampaigns ExchangeCampaign[]
 }
 
 // ─────────────────────────────────────────────
@@ -2514,6 +2516,10 @@ enum InvoiceKind {
   REELS_UNLOCK
   /// A landlord's one-time fee to put a rental live.
   LANDLORD_LISTING
+  /// e-resi Exchange: a lead campaign's budget.
+  EXCHANGE_FUNDING
+  /// e-resi Exchange: commission owed for a confirmed sale.
+  EXCHANGE_COMMISSION
   /// Custom production work, billed from an accepted service-request quote.
   SERVICE_REQUEST
 }
@@ -3651,4 +3657,326 @@ model DeletedListing {
   ownerName String?
   ownerHref String?
   deletedAt DateTime @default(now())
+}
+
+// ─── e-resi Exchange ─────────────────────────────────────────────────────────
+// Lead campaigns (developers fund a budget, partners earn per accepted lead)
+// and sales campaigns (a fixed commission per completed sale), on one partner
+// network, with an append-only double-entry ledger for every amount.
+
+enum ExchangeCampaignKind {
+  LEAD
+  SALES
+}
+
+enum ExchangeCampaignStatus {
+  DRAFT
+  /// Lead campaigns: budget paid, waiting for the start date.
+  FUNDED
+  ACTIVE
+  PAUSED
+  /// Lead campaigns: the budget can't cover another lead.
+  EXHAUSTED
+  COMPLETED
+  ARCHIVED
+}
+
+enum ExchangePartnerKind {
+  AGENT
+  AGENCY
+  PORTAL
+  MARKETER
+}
+
+enum ExchangePartnerStatus {
+  PENDING
+  APPROVED
+  SUSPENDED
+  REJECTED
+}
+
+enum ExchangeLeadStatus {
+  SUBMITTED
+  PENDING_VERIFICATION
+  UNDER_REVIEW
+  ACCEPTED
+  REJECTED
+  DISPUTED
+  CREDITED
+}
+
+enum ExchangeProspectStatus {
+  PENDING
+  APPROVED
+  DECLINED
+  CONTACTED
+  VIEWING
+  NEGOTIATION
+  RESERVED
+  PAYMENT
+  SOLD
+  LOST
+}
+
+enum ExchangeSaleStatus {
+  /// Developer confirmed the sale; commission recorded and owed.
+  APPROVED
+  /// Developer paid the commission: the partner can withdraw it.
+  PAYABLE
+  PAID
+  REVERSED
+}
+
+enum ExchangePayoutStatus {
+  REQUESTED
+  PAID
+  FAILED
+  CANCELLED
+}
+
+model ExchangeCampaign {
+  id          String                 @id @default(cuid())
+  kind        ExchangeCampaignKind
+  status      ExchangeCampaignStatus @default(DRAFT)
+  name        String
+  developerId String
+  developer   DeveloperProfile       @relation(fields: [developerId], references: [id], onDelete: Cascade)
+  propertyId  String
+  property    Property               @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  /// DEVELOPMENT, or the chosen unit types.
+  unitTypeIds String[]               @default([])
+  currency    String                 @default("KES")
+  startsAt    DateTime?
+  endsAt      DateTime?
+  /// Open to every approved partner, or only the listed ones.
+  openToAll         Boolean  @default(true)
+  allowedPartnerIds String[] @default([])
+
+  // Lead campaigns
+  budget           Float?
+  costPerLead      Float?
+  /// What a lead needs to be paid for: { email, budget, timeline, note }.
+  leadRequirements Json?
+  fundingInvoiceId String?
+  fundedAt         DateTime?
+
+  // Sales campaigns
+  askingPrice       Float?
+  /// FIXED or PERCENT of the sale price.
+  commissionType    String  @default("FIXED")
+  commission        Float?
+  conditions        String?
+  inventory         Int?
+  protectionDays    Int     @default(90)
+
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  participations ExchangeParticipation[]
+  leads          ExchangeLead[]
+  prospects      ExchangeProspect[]
+  sales          ExchangeSale[]
+
+  @@index([developerId])
+  @@index([kind, status])
+}
+
+model ExchangePartner {
+  id             String                @id @default(cuid())
+  kind           ExchangePartnerKind
+  status         ExchangePartnerStatus @default(PENDING)
+  name           String
+  /// The account that runs it (external partners).
+  userId         String?               @unique
+  /// An e-resi agent or agency taking part.
+  agentProfileId String?               @unique
+  website        String?
+  contactEmail   String?
+  phone          String?
+  description    String?
+  payoutMethod   String                @default("MPESA")
+  payoutAccount  String?
+  webhookUrl     String?
+  webhookSecret  String?
+  verifiedAt     DateTime?
+  rejectedReason String?
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  keys           ExchangeApiKey[]
+  participations ExchangeParticipation[]
+  leads          ExchangeLead[]
+  prospects      ExchangeProspect[]
+  sales          ExchangeSale[]
+  payouts        ExchangePayout[]
+}
+
+model ExchangeApiKey {
+  id         String          @id @default(cuid())
+  partnerId  String
+  partner    ExchangePartner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  prefix     String          @unique
+  hash       String
+  label      String?
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdAt  DateTime        @default(now())
+}
+
+model ExchangeParticipation {
+  id              String           @id @default(cuid())
+  campaignId      String
+  campaign        ExchangeCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  partnerId       String
+  partner         ExchangePartner  @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  acceptedTermsAt DateTime         @default(now())
+  /// ACTIVE, LEFT or REMOVED.
+  status          String           @default("ACTIVE")
+  createdAt       DateTime         @default(now())
+
+  @@unique([campaignId, partnerId])
+}
+
+model ExchangeLead {
+  id             String             @id @default(cuid())
+  campaignId     String
+  campaign       ExchangeCampaign   @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  partnerId      String
+  partner        ExchangePartner    @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  name           String
+  phone          String
+  /// The phone in one form (2547XXXXXXXX), for finding repeats.
+  phoneKey       String
+  email          String?
+  message        String?
+  /// Budget, timeline, location, intention…
+  extra          Json?
+  consentAt      DateTime?
+  /// API, LINK (an agent's tracked link) or FORM.
+  source         String             @default("API")
+  status         ExchangeLeadStatus @default(SUBMITTED)
+  rejectReason   String?
+  flags          String[]           @default([])
+  amount         Float              @default(0)
+  fee            Float              @default(0)
+  inquiryId      String?
+  reviewUntil    DateTime?
+  decidedAt      DateTime?
+  disputeReason  String?
+  idempotencyKey String?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+
+  @@unique([partnerId, idempotencyKey])
+  @@index([campaignId, status])
+  @@index([phoneKey])
+}
+
+model ExchangeProspect {
+  id             String                 @id @default(cuid())
+  campaignId     String
+  campaign       ExchangeCampaign       @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  partnerId      String
+  partner        ExchangePartner        @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  name           String
+  phone          String
+  phoneKey       String
+  email          String?
+  unitLabel      String?
+  notes          String?
+  consentAt      DateTime?
+  status         ExchangeProspectStatus @default(PENDING)
+  declineReason  String?
+  /// Set when a developer may already know this buyer.
+  flags          String[]               @default([])
+  protectedUntil DateTime?
+  approvedAt     DateTime?
+  /// [{ status, at, by, note }]
+  history        Json                   @default("[]")
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  sale ExchangeSale?
+
+  @@index([campaignId, status])
+  @@index([phoneKey])
+}
+
+model ExchangeSale {
+  id            String             @id @default(cuid())
+  campaignId    String
+  campaign      ExchangeCampaign   @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  prospectId    String             @unique
+  prospect      ExchangeProspect   @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+  partnerId     String
+  partner       ExchangePartner    @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  unitRef       String
+  buyerRef      String?
+  saleAmount    Float
+  commission    Float
+  fee           Float              @default(0)
+  evidence      String?
+  status        ExchangeSaleStatus @default(APPROVED)
+  confirmedById String?
+  invoiceId     String?
+  paidAt        DateTime?
+  createdAt     DateTime           @default(now())
+}
+
+model ExchangePayout {
+  id            String               @id @default(cuid())
+  partnerId     String
+  partner       ExchangePartner      @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+  amount        Float
+  currency      String               @default("KES")
+  method        String
+  account       String
+  status        ExchangePayoutStatus @default(REQUESTED)
+  reference     String?
+  failureReason String?
+  processedById String?
+  requestedAt   DateTime             @default(now())
+  paidAt        DateTime?
+}
+
+/// One money movement: its entries always add up to zero.
+model LedgerTxn {
+  id             String        @id @default(cuid())
+  kind           String
+  /// What caused it: lead:<id>, sale:<id>, payout:<id>, campaign:<id>.
+  ref            String?
+  idempotencyKey String?       @unique
+  memo           String?
+  createdAt      DateTime      @default(now())
+  entries        LedgerEntry[]
+}
+
+/// Positive = debit, negative = credit. Balances are sums, never stored.
+model LedgerEntry {
+  id         String    @id @default(cuid())
+  txnId      String
+  txn        LedgerTxn @relation(fields: [txnId], references: [id], onDelete: Restrict)
+  account    String
+  amount     Float
+  currency   String    @default("KES")
+  campaignId String?
+  partnerId  String?
+  createdAt  DateTime  @default(now())
+
+  @@index([account])
+  @@index([campaignId])
+  @@index([partnerId])
+}
+
+/// Every change to a campaign, prospect, lead or sale, for the audit trail.
+model ExchangeEvent {
+  id         String   @id @default(cuid())
+  campaignId String?
+  actorId    String?
+  kind       String
+  data       Json?
+  createdAt  DateTime @default(now())
+
+  @@index([campaignId])
 }

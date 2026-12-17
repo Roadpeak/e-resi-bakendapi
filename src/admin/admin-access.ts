@@ -9,7 +9,7 @@ export const ADMIN_PAGES = [
   'properties', 'listings', 'rentals', 'reels', 'neighbourhoods',
   'billing', 'invoices', 'listing-fees', 'agent-fees', 'listing-plans', 'pricing',
   'production', 'services', 'homepage', 'agent-templates',
-  'analytics', 'traffic', 'audit', 'support', 'notifications', 'comms', 'advisor', 'system', 'team',
+  'analytics', 'traffic', 'audit', 'support', 'notifications', 'comms', 'advisor', 'system', 'team', 'exchange',
 ] as const;
 export type AdminPage = (typeof ADMIN_PAGES)[number];
 
@@ -18,7 +18,7 @@ export const ADMIN_ROLES: Record<string, { label: string; pages: AdminPage[] | '
   OWNER: { label: 'Owner', pages: 'ALL' },
   OPERATIONS: { label: 'Operations', pages: ['users', 'developers', 'agents', 'invites', 'properties', 'listings', 'rentals', 'reels', 'neighbourhoods', 'production', 'services', 'support', 'notifications'] },
   SUPPORT: { label: 'Support', pages: ['users', 'developers', 'agents', 'rentals', 'support', 'notifications'] },
-  FINANCE: { label: 'Finance', pages: ['billing', 'invoices', 'listing-fees', 'agent-fees', 'listing-plans', 'pricing', 'services', 'analytics'] },
+  FINANCE: { label: 'Finance', pages: ['billing', 'invoices', 'listing-fees', 'agent-fees', 'listing-plans', 'pricing', 'services', 'analytics', 'exchange'] },
   CONTENT: { label: 'Content', pages: ['properties', 'listings', 'reels', 'neighbourhoods', 'homepage', 'agent-templates'] },
   GROWTH: { label: 'Growth', pages: ['invites', 'developers', 'agents', 'analytics', 'traffic', 'comms', 'advisor'] },
   CUSTOM: { label: 'Custom', pages: [] },
@@ -34,6 +34,8 @@ const ROUTES: [string, (AdminPage | '*')[]][] = [
   ['admin/company-teams', ['developers', 'agents']],
   ['admin/comms', ['comms']],
   ['admin/advisor', ['advisor']],
+  ['admin/exchange', ['exchange']],
+  ['admin/landlord', ['listing-plans', 'pricing']],
   ['admin/app-releases', ['system']],
   ['admin/support/unread', ['*']], ['admin/support', ['support']],
   ['admin/traffic', ['traffic', 'analytics', 'users']],

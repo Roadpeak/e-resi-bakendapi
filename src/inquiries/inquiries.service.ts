@@ -1,4 +1,5 @@
 import { managedRentalsWhere, rentalManager } from '../rent-listings/rental-manager.js';
+import { ExchangeService } from '../exchange/exchange.service.js';
 import { ManagedMailService } from '../managed-listings/managed-mail.service.js';
 import { ownerUserId, PRIVATE_DEVELOPER, PRIVATE_AGENT, PRIVATE_PROPERTY } from '../properties/property-owner.js';
 import {
@@ -6,6 +7,8 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Inject,
+  forwardRef,
 } from '@nestjs/common';
 import { InquiryStatus, UserRole, type User } from '@prisma/client';
 import { claimByEmail } from '../common/customer.js';
@@ -23,6 +26,7 @@ export class InquiriesService {
     private readonly prisma: PrismaService,
     private readonly events: PlatformEventsService,
     private readonly managedMail: ManagedMailService,
+    @Inject(forwardRef(() => ExchangeService)) private readonly exchange: ExchangeService,
   ) {}
 
   // ─── Submit (public / authenticated) ─────────────────────────────────────
@@ -142,6 +146,8 @@ export class InquiriesService {
       }, landlordUserId && developerUserId === landlordUserId ? '/account/leads' : ownerAgentUserId && !inquiry.property?.developer ? '/agent/leads' : undefined);
     }
 
+    // Through an agent's link on a development with a lead campaign they joined: an Exchange lead.
+    void this.exchange.leadFromInquiry({ id: inquiry.id, propertyId: inquiry.propertyId, agentId: inquiry.agentId, name: inquiry.name, phone: inquiry.phone, email: inquiry.email, message: inquiry.message, userId: inquiry.userId }).catch(() => undefined);
     await this.events.newInquiry(
       inquiry.property?.name ?? inquiry.rentListing?.name ?? 'a listing', dto.name, inquiry.id,
     );

@@ -36,6 +36,17 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get unitType() { return prismaInstance.unitType; }
   get rentListing() { return prismaInstance.rentListing; }
   get deletedListing() { return prismaInstance.deletedListing; }
+  get exchangeCampaign() { return prismaInstance.exchangeCampaign; }
+  get exchangePartner() { return prismaInstance.exchangePartner; }
+  get exchangeApiKey() { return prismaInstance.exchangeApiKey; }
+  get exchangeParticipation() { return prismaInstance.exchangeParticipation; }
+  get exchangeLead() { return prismaInstance.exchangeLead; }
+  get exchangeProspect() { return prismaInstance.exchangeProspect; }
+  get exchangeSale() { return prismaInstance.exchangeSale; }
+  get exchangePayout() { return prismaInstance.exchangePayout; }
+  get ledgerTxn() { return prismaInstance.ledgerTxn; }
+  get ledgerEntry() { return prismaInstance.ledgerEntry; }
+  get exchangeEvent() { return prismaInstance.exchangeEvent; }
   get rentUnit() { return prismaInstance.rentUnit; }
   get mediaAsset() { return prismaInstance.mediaAsset; }
   get cinematicScene() { return prismaInstance.cinematicScene; }
