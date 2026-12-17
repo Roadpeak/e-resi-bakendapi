@@ -68,6 +68,12 @@ export class ReelsService implements OnModuleInit {
         .catch((e) => this.logger.warn(`Setting ${s.key}: ${(e as Error).message}`));
     }
     this.invoices.onPaid('REELS_UNLOCK', (inv) => this.fulfil(inv));
+    // Reels from before tagging existed: work out what they show, once.
+    setTimeout(() => {
+      void this.prisma.reel.findMany({ where: { tags: { isEmpty: true }, aiTaggedAt: null, status: { not: 'REMOVED' } }, select: { id: true }, take: 300 })
+        .then(async (rows) => { for (const r of rows) await this.retag(r.id, true).catch(() => undefined); if (rows.length) this.logger.log(`Tagged ${rows.length} older reels`); })
+        .catch((e) => this.logger.warn(`Tagging older reels: ${(e as Error).message}`));
+    }, 20_000);
   }
 
   // ─── Owner identity and the unlock ────────────────────────────────────────
