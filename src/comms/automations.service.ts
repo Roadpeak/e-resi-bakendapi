@@ -4,6 +4,16 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { MailService } from '../mail/mail.service.js';
 import { CommsService } from './comms.service.js';
 import { fill, linksIn, renderCampaign, type EmailParts } from './render.js';
+
+/** The emoji in each automatic email's bubble. */
+const RULE_ICON: Record<string, string> = {
+  'pro-waiting-enquiries': '💬', 'pro-finish-verification': '✅', 'pro-first-listing': '🏡', 'pro-away': '🔔', 'pro-weekly-wins': '👀',
+  'pro-post-more': '📸', 'pro-reels-listing': '🎬', 'pro-refresh-listing': '📝', 'pro-feature-team': '👥', 'pro-feature-website': '🌐',
+  'pro-feature-open-to-agents': '🤝', 'pro-feature-own-address': '🔗', 'pro-feature-developments': '🏗️', 'pro-site-intro': '🌐',
+  'pro-site-save-money': '💡', 'pro-site-templates': '🎨', 'pro-site-agent-listing-domain': '🔗', 'pro-site-agent-template': '🎨',
+  'pro-site-agent-domain': '🔗', 'seeker-saved-news': '🏗️', 'seeker-new-homes': '🏡', 'seeker-saved-follow-up': '💭',
+  'seeker-come-back': '👋', 'seeker-getting-started': '✨', 'owner-claim-unfinished': '🔑', 'owner-claim-reminder': '🔑',
+};
 import { OWNER_RULE, OWNER_RULES, RULE, RULES, type Copy, type Ctx, type Facts, type Rule, type Who } from './automation-rules.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { ManagedMailService, type ClaimCopy, type ClaimKind } from '../managed-listings/managed-mail.service.js';
@@ -224,9 +234,11 @@ export class AutomationsService {
 
   // ─── Preview and test ─────────────────────────────────────────────────────
 
-  private parts(copy: { subject: string; preheader?: string | null; heading: string; body: string; ctaLabel?: string | null }, facts: Facts): EmailParts {
+  private parts(copy: { subject: string; preheader?: string | null; heading: string; body: string; ctaLabel?: string | null; key?: string }, facts: Facts, key = copy.key ?? ''): EmailParts {
     const cta = facts.cta.startsWith('/') ? `${this.comms.appUrl}${facts.cta}` : facts.cta;
-    return { subject: copy.subject, preheader: copy.preheader, heading: copy.heading, body: copy.body, ctaLabel: copy.ctaLabel || null, ctaUrl: copy.ctaLabel ? cta : null };
+    // The bubble's red count: the first number among what the email is about.
+    const count = Number((['waiting', 'newCount', 'views', 'open', 'homes'].map((k) => facts.vars[k]).find(Boolean) ?? '').replace(/,/g, '').match(/\d+/)?.[0]) || null;
+    return { subject: copy.subject, preheader: copy.preheader, heading: copy.heading, body: copy.body, ctaLabel: copy.ctaLabel || null, ctaUrl: copy.ctaLabel ? cta : null, icon: RULE_ICON[key] ?? null, count };
   }
 
   /**
@@ -265,7 +277,7 @@ export class AutomationsService {
   }
 
   private render(rule: Rule, copy: Parameters<AutomationsService['parts']>[0], facts: Facts, p: { email: string; firstName?: string; name?: string; company?: string | null }) {
-    const out = renderCampaign(this.parts(copy, facts), { ...p, vars: facts.vars }, { track: (u) => u, notice: false, unsubscribe: '#' });
+    const out = renderCampaign(this.parts(copy, facts, rule.key), { ...p, vars: facts.vars }, { track: (u) => u, notice: false, unsubscribe: "#" });
     return { subject: out.subject, html: out.html };
   }
 

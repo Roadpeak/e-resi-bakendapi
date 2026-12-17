@@ -7,6 +7,8 @@
  * older than the rest of the codebase.
  */
 
+import { renderEmail } from './layout.js';
+
 const INK = '#202124';
 const MUTED = '#5f6368';
 const LINE = '#dadce0';
@@ -264,53 +266,44 @@ export function renderDocumentText(p: DocumentParams): string {
   ].filter(Boolean).join('\n');
 }
 
-/**
- * A plain transactional note — no line items, no totals. Same shell as the
- * billing documents so the two read as coming from one system.
- */
+/** An emoji for a notice from what it is about, so each one has its icon bubble. */
+export function iconFor(text: string) {
+  const t = text.toLowerCase();
+  const pick: [RegExp, string][] = [
+    [/payment|paid|charge|invoice|receipt|card|m-pesa|refund|billing|fee/, '💳'], [/enquir|message|chat|repl/, '💬'],
+    [/welcome|is now an? |account is now|role/, '🎉'], [/viewing|booking|booked|appointment/, '📅'], [/verif|approved|badge|check/, '✅'],
+    [/reel|video/, '🎬'], [/tour|3d|vr/, '🥽'], [/password|sign[- ]?in|security|code/, '🔐'],
+    [/website|domain|site/, '🌐'], [/agent|partner/, '🤝'], [/listing|home|property|development|rental|unit/, '🏡'],
+    [/reserv/, '📝'], [/declin|reject|removed|paused|suspend|fail/, '⚠️'],
+  ];
+  return pick.find(([re]) => re.test(t))?.[1] ?? '🔔';
+}
+
+/** A transactional note in the shared e-resi look. */
 export function renderNotice(p: {
   heading: string;
   body: string;
   callout?: { tone: 'info' | 'warn' | 'danger'; text: string };
   cta?: { label: string; url: string };
   footnote?: string;
+  icon?: string;
+  count?: number | null;
+  sub?: string | null;
 }): string {
-  const callout = p.callout
-    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:20px;">
-         <tr><td style="background:${CALLOUT_TONES[p.callout.tone].bg};border-radius:12px;padding:14px 16px;font-family:Helvetica,Arial,sans-serif;font-size:14px;line-height:1.5;color:${CALLOUT_TONES[p.callout.tone].fg};">
-           ${escapeHtml(p.callout.text)}
-         </td></tr>
-       </table>`
-    : '';
-
-  const cta = p.cta
-    ? `<div style="padding-top:28px;">
-         <a href="${p.cta.url}" style="display:inline-block;background:${BLUE};color:#ffffff;font-family:Helvetica,Arial,sans-serif;font-size:15px;font-weight:500;text-decoration:none;padding:12px 28px;border-radius:24px;">${escapeHtml(p.cta.label)}</a>
-       </div>`
-    : '';
-
-  return wrapDocument(p.heading, `
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${SURFACE};margin:0;padding:0;">
-  <tr>
-    <td align="center" style="padding:32px 16px;">
-      <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:16px;">
-        <tr><td style="padding:36px 40px 0;">${logo()}</td></tr>
-        <tr><td style="padding:28px 40px 36px;">
-          <div style="font-family:Helvetica,Arial,sans-serif;font-size:24px;font-weight:400;color:${INK};">${escapeHtml(p.heading)}</div>
-          <div style="font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:1.6;color:${MUTED};padding-top:10px;">${escapeHtml(p.body).replace(/\r?\n/g, '<br>')}</div>
-          ${callout}
-          ${cta}
-          ${p.footnote
-            ? `<div style="font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:1.6;color:${MUTED};border-top:1px solid #f1f3f4;margin-top:28px;padding-top:16px;">${escapeHtml(p.footnote)}</div>`
-            : ''}
-        </td></tr>
-      </table>
-      <div style="font-family:Helvetica,Arial,sans-serif;font-size:12px;color:${MUTED};padding-top:20px;max-width:600px;">
-        e-resi · Immersive real estate · Nairobi, Kenya
-      </div>
-    </td>
-  </tr>
-</table>`);
+  const [first, ...rest] = p.body.replace(/\r/g, '').split(/\n{2,}/);
+  const sub = p.sub ?? (rest.length && first.length < 140 ? first : null);
+  const body = sub && !p.sub ? rest.join('\n\n') : p.body;
+  return renderEmail({
+    title: p.heading, preheader: (sub ?? p.body).slice(0, 140), heading: p.heading, sub,
+    badge: { icon: p.icon ?? iconFor(`${p.heading} ${p.body}`), count: p.count ?? null },
+    top: { label: 'Open e-resi', url: 'https://e-resi.com' },
+    blocks: [
+      ...(body.trim() ? [{ type: 'text' as const, text: body }] : []),
+      ...(p.callout ? [{ type: 'callout' as const, tone: p.callout.tone, text: p.callout.text }] : []),
+    ],
+    cta: p.cta ?? null,
+    footer: { why: p.footnote ?? 'You’re getting this because you have an e-resi account. It’s about your account or our service.' },
+  });
 }
 
 export interface ListingUpdateParams {
@@ -327,49 +320,22 @@ export interface ListingUpdateParams {
   unsubscribeUrl: string;
 }
 
+const STAT_ICON: [RegExp, string][] = [[/viewing|book/i, '📅'], [/view|visit|seen/i, '👀'], [/enquir|lead|message/i, '💬'], [/save|like/i, '❤️'], [/call|whatsapp|phone/i, '📞'], [/reserv/i, '📝']];
+
 /** Email to the owner of a listing the e-resi team runs for them. */
 export function renderListingUpdate(p: ListingUpdateParams): string {
-  const font = 'font-family:Helvetica,Arial,sans-serif;';
-  const image = p.imageUrl
-    ? `<tr><td style="padding:24px 40px 0;"><img src="${escapeHtml(p.imageUrl)}" width="520" alt="" style="display:block;width:100%;max-width:520px;height:auto;border-radius:12px;border:0;"></td></tr>`
-    : '';
-  const stats = p.stats?.length
-    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:24px;background:${SURFACE};border-radius:12px;"><tr>
-         ${p.stats.map((s) => `<td align="center" style="padding:16px 6px;${font}">
-           <div style="font-size:24px;color:${INK};">${escapeHtml(s.value)}</div>
-           <div style="font-size:12px;color:${MUTED};padding-top:4px;">${escapeHtml(s.label)}</div>
-         </td>`).join('')}
-       </tr></table>`
-    : '';
-  const secondary = p.secondaryCta
-    ? `<div style="padding-top:16px;${font}font-size:14px;"><a href="${escapeHtml(p.secondaryCta.url)}" style="color:${BLUE};text-decoration:none;">${escapeHtml(p.secondaryCta.label)}</a></div>`
-    : '';
-  return wrapDocument(p.heading, `
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:${SURFACE};margin:0;padding:0;">
-  <tr>
-    <td align="center" style="padding:32px 16px;">
-      <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background:#ffffff;border-radius:16px;">
-        <tr><td style="padding:36px 40px 0;">${logo()}</td></tr>
-        ${image}
-        <tr><td style="padding:28px 40px 36px;">
-          <div style="${font}font-size:24px;line-height:1.3;color:${INK};">${escapeHtml(p.heading)}</div>
-          ${[p.greeting, ...p.paragraphs].map((t) => `<div style="${font}font-size:15px;line-height:1.6;color:${MUTED};padding-top:14px;">${escapeHtml(t)}</div>`).join('')}
-          ${stats}
-          <div style="padding-top:28px;">
-            <a href="${escapeHtml(p.cta.url)}" style="display:inline-block;background:${BLUE};color:#ffffff;${font}font-size:15px;font-weight:500;text-decoration:none;padding:12px 28px;border-radius:24px;">${escapeHtml(p.cta.label)}</a>
-          </div>
-          ${secondary}
-          <div style="${font}font-size:12px;line-height:1.6;color:${MUTED};border-top:1px solid #f1f3f4;margin-top:28px;padding-top:16px;">
-            ${escapeHtml(p.footnote)} <a href="${escapeHtml(p.unsubscribeUrl)}" style="color:${MUTED};text-decoration:underline;">Stop these emails</a>
-          </div>
-        </td></tr>
-      </table>
-      <div style="${font}font-size:12px;color:${MUTED};padding-top:20px;max-width:600px;">
-        e-resi · Immersive real estate · Nairobi, Kenya
-      </div>
-    </td>
-  </tr>
-</table>`);
+  return renderEmail({
+    title: p.heading, preheader: p.paragraphs[0] ?? '', heading: p.heading, sub: p.greeting,
+    badge: { icon: '🏡' },
+    top: { label: 'Open e-resi', url: p.cta.url },
+    hero: p.imageUrl ? { url: p.imageUrl, href: p.cta.url } : null,
+    blocks: [
+      ...(p.stats?.length ? [{ type: 'stats' as const, rows: p.stats.map((st) => ({ icon: STAT_ICON.find(([re]) => re.test(st.label))?.[1] ?? '✨', value: st.value, label: st.label.toLowerCase(), url: p.cta.url })) }] : []),
+      { type: 'text' as const, text: p.paragraphs.join('\n\n') },
+    ],
+    cta: p.cta, secondary: p.secondaryCta ?? null,
+    footer: { why: p.footnote, unsubscribe: p.unsubscribeUrl, unsubscribeLabel: 'Stop these emails' },
+  });
 }
 
 export function renderListingUpdateText(p: ListingUpdateParams): string {

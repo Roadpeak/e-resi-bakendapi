@@ -6,6 +6,7 @@ import {
   renderDocument, renderDocumentText, renderListingUpdate, renderListingUpdateText, renderNotice,
   type DocumentParams, type ListingUpdateParams,
 } from './templates/document.js';
+import { renderEmail } from './templates/layout.js';
 
 export interface MailAttachment {
   filename: string;
@@ -144,18 +145,14 @@ export class MailService {
       await this.dispatch({
         to,
         subject: 'Verify your e-resi email address',
-        html: `
-          <div style="font-family:sans-serif;max-width:520px;margin:0 auto;">
-            <h2 style="color:#0f172a;">Welcome to e-resi</h2>
-            <p>Click the button below to verify your email address. This link expires in 24 hours.</p>
-            <a href="${link}" style="display:inline-block;padding:12px 24px;background:#6366f1;color:#fff;border-radius:8px;text-decoration:none;font-weight:600;">
-              Verify Email
-            </a>
-            <p style="margin-top:24px;color:#64748b;font-size:13px;">
-              Or copy this link: <a href="${link}">${link}</a>
-            </p>
-          </div>
-        `,
+        html: renderEmail({
+          title: 'Verify your e-resi email address', preheader: 'One tap and your account is ready.',
+          heading: 'Confirm your email', sub: 'Welcome to e-resi 👋 One tap and your account is ready.',
+          badge: { icon: '✉️' }, blocks: [{ type: 'text', text: 'The link works for 24 hours.' }],
+          cta: { label: 'Verify my email', url: link },
+          secondary: { label: 'Or open this link', url: link },
+          footer: { why: 'You’re getting this because this email was used to sign up on e-resi. If that wasn’t you, ignore it.' },
+        }),
       });
     } catch (err) {
       this.logger.error(`Failed to send verification email to ${to}`, err);
@@ -172,16 +169,12 @@ export class MailService {
       await this.dispatch({
         to,
         subject: `${code} is your e-resi verification code`,
-        html: `
-          <div style="font-family:sans-serif;max-width:520px;margin:0 auto;">
-            <h2 style="color:#0f172a;">Verify your email</h2>
-            <p>Enter this code to verify your e-resi account. It expires in 15 minutes.</p>
-            <p style="font-size:32px;font-weight:700;letter-spacing:8px;color:#0f172a;">${code}</p>
-            <p style="margin-top:24px;color:#64748b;font-size:13px;">
-              If you didn't request this, you can safely ignore this email.
-            </p>
-          </div>
-        `,
+        html: renderEmail({
+          title: `${code} is your e-resi verification code`, preheader: 'Your code expires in 15 minutes.',
+          heading: 'Your verification code', sub: 'Enter this code to verify your e-resi account.',
+          badge: { icon: '🔐' }, blocks: [{ type: 'code', value: code, note: 'It expires in 15 minutes.' }],
+          footer: { why: 'If you didn’t ask for this code, you can safely ignore this email.' },
+        }),
       });
     } catch (err) {
       this.logger.error(`Failed to send verification code to ${to}`, err);
@@ -199,21 +192,14 @@ export class MailService {
       await this.dispatch({
         to,
         subject: 'Reset your e-resi password',
-        html: `
-          <div style="font-family:sans-serif;max-width:520px;margin:0 auto;">
-            <h2 style="color:#0f172a;">Password Reset Request</h2>
-            <p>Click the button below to reset your password. This link expires in 1 hour.</p>
-            <a href="${link}" style="display:inline-block;padding:12px 24px;background:#6366f1;color:#fff;border-radius:8px;text-decoration:none;font-weight:600;">
-              Reset Password
-            </a>
-            <p style="margin-top:24px;color:#64748b;font-size:13px;">
-              If you did not request a password reset, you can safely ignore this email.
-            </p>
-            <p style="color:#64748b;font-size:13px;">
-              Or copy this link: <a href="${link}">${link}</a>
-            </p>
-          </div>
-        `,
+        html: renderEmail({
+          title: 'Reset your e-resi password', preheader: 'This link expires in 1 hour.',
+          heading: 'Reset your password', sub: 'Tap the button to choose a new password. The link expires in 1 hour.',
+          badge: { icon: '🔑' }, cta: { label: 'Choose a new password', url: link },
+          secondary: { label: 'Or open this link', url: link },
+          blocks: [{ type: 'callout', tone: 'info', text: 'e-resi will never ask for your password by email, phone or WhatsApp.' }],
+          footer: { why: 'If you didn’t ask to reset your password, you can ignore this email; your password won’t change.' },
+        }),
       });
     } catch (err) {
       this.logger.error(`Failed to send password reset email to ${to}`, err);
@@ -261,12 +247,13 @@ export class MailService {
     heading: string,
     body: string,
     cta?: { label: string; url: string },
+    look?: { icon?: string; count?: number | null },
   ): Promise<boolean> {
     try {
       await this.dispatch({
         to,
         subject,
-        html: renderNotice({ heading, body, cta }),
+        html: renderNotice({ heading, body, cta, ...look }),
         text: `${heading}\n\n${body}${cta ? `\n\n${cta.label}: ${cta.url}` : ''}`,
       });
       return true;
