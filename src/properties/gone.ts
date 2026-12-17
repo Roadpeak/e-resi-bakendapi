@@ -15,8 +15,20 @@ export interface GoneListing {
   state: 'archived' | 'paused';
   slug: string; name: string; area: string | null; city: string | null; imageUrl: string | null;
   takenDownAt: string;
+  /** The area's own page of homes, when e-resi has one. */
+  areaHref: string | null;
   owner: { name: string; href: string } | null;
   similar: { slug: string; href: string; name: string; area: string | null; imageUrl: string | null; priceFrom: number | null; currency: string; rent: boolean }[];
+}
+
+const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** The neighbourhood page for an area ("Upper Hill" and "Upperhill" are one place). */
+async function areaPage(prisma: PrismaService, area: string | null, city: string | null, rent: boolean) {
+  if (!area) return null;
+  const rows = await prisma.neighborhood.findMany({ select: { slug: true, name: true, city: true }, take: 500 });
+  const hit = rows.find((n) => key(n.name) === key(area) && (!city || key(n.city) === key(city))) ?? rows.find((n) => key(n.name) === key(area));
+  return hit ? `/${rent ? 'rent' : 'properties'}/in/${hit.slug}` : null;
 }
 
 export async function goneListing(prisma: PrismaService, slug: string): Promise<GoneListing | null> {
@@ -41,7 +53,7 @@ export async function goneListing(prisma: PrismaService, slug: string): Promise<
     const score = (x: (typeof near)[number]) => (x.neighborhood && p.neighborhood && x.neighborhood.toLowerCase() === p.neighborhood.toLowerCase() ? 4 : 0)
       + (x.category === p.category ? 2 : 0) + (p.priceFrom && x.priceFrom ? 2 - Math.min(2, Math.abs(Math.log(x.priceFrom / p.priceFrom))) : 0);
     return {
-      kind: 'home', state: p.status === 'ARCHIVED' ? 'archived' : 'paused', slug: p.slug, name: p.name, area: p.neighborhood, city: p.city, imageUrl: p.heroImageUrl, takenDownAt: p.updatedAt.toISOString(),
+      kind: 'home', state: p.status === 'ARCHIVED' ? 'archived' : 'paused', slug: p.slug, name: p.name, area: p.neighborhood, city: p.city, imageUrl: p.heroImageUrl, takenDownAt: p.updatedAt.toISOString(), areaHref: await areaPage(prisma, p.neighborhood, p.city, false),
       owner: p.developer ? { name: p.developer.companyName, href: `/developers/${p.developer.id}` } : p.listedByAgent ? { name: p.listedByAgent.displayName, href: `/agents/${p.listedByAgent.id}` } : null,
       similar: near.sort((a, b) => score(b) - score(a)).slice(0, 6).map((x) => ({ slug: x.slug, href: `/${x.slug}`, name: x.name, area: x.neighborhood ?? x.city, imageUrl: x.heroImageUrl, priceFrom: x.priceFrom, currency: x.currency, rent: false })),
     };
@@ -66,7 +78,7 @@ export async function goneListing(prisma: PrismaService, slug: string): Promise<
     + (r.priceFrom && x.priceFrom ? 2 - Math.min(2, Math.abs(Math.log(x.priceFrom / r.priceFrom))) : 0);
   const agent = r.managingAgent ?? r.listedByAgent;
   return {
-    kind: 'rental', state: 'archived', slug: r.slug, name: r.name, area: r.neighborhood, city: r.city, imageUrl: r.heroImageUrl, takenDownAt: r.updatedAt.toISOString(),
+    kind: 'rental', state: 'archived', slug: r.slug, name: r.name, area: r.neighborhood, city: r.city, imageUrl: r.heroImageUrl, takenDownAt: r.updatedAt.toISOString(), areaHref: await areaPage(prisma, r.neighborhood, r.city, true),
     owner: agent ? { name: agent.displayName, href: `/agents/${agent.id}` } : r.developer ? { name: r.developer.companyName, href: `/developers/${r.developer.id}` } : null,
     similar: near.sort((a, b) => score(b) - score(a)).slice(0, 6).map((x) => ({ slug: x.slug, href: `/rent/${x.slug}`, name: x.name, area: x.neighborhood ?? x.city, imageUrl: x.heroImageUrl, priceFrom: x.priceFrom, currency: x.currency, rent: true })),
   };
