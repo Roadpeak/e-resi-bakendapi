@@ -52,6 +52,9 @@ export class AudioGuidesService implements OnModuleInit {
   private readonly ai: Anthropic | null;
   private readonly voiceKey: string | null;
   private aiPausedUntil = 0;
+  /** Set when the voice service refused (no credit, quota used, bad key): the device voice is used until then. */
+  private voicePausedUntil = 0;
+  private voiceRefusal: string | null = null;
   private readonly building = new Set<string>();
 
   constructor(
@@ -76,6 +79,7 @@ export class AudioGuidesService implements OnModuleInit {
   }
 
   get naturalVoice() { return !!this.voiceKey; }
+  private get voiceUsable() { return !!this.voiceKey && Date.now() >= this.voicePausedUntil; }
 
   // ─── Price ─────────────────────────────────────────────────────────────────
 
@@ -261,19 +265,25 @@ export class AudioGuidesService implements OnModuleInit {
 
       let voice: 'natural' | 'browser' = 'browser';
       let error: string | null = null;
-      if (this.voiceKey) {
+      if (this.voiceKey && !this.voiceUsable) error = `Natural voice paused: ${this.voiceRefusal ?? 'the voice service refused'}`;
+      if (this.voiceUsable) {
         const voiceId = await this.pricing.getSetting('audio_guide_voice_id', DEFAULT_VOICE_ID);
         try {
           for (const s of segments) {
             const key = createHash('sha256').update(`${voiceId}|${DEFAULT_VOICE_MODEL}|${s.text}`).digest('hex').slice(0, 24);
             s.audioKey = key;
             s.audioUrl = before.get(key) ?? (await this.storage.upload('tours', `guide-${p.slug}-${s.id}-${key.slice(0, 8)}.mp3`,
-              await speak(s.text, { apiKey: this.voiceKey, voiceId, model: DEFAULT_VOICE_MODEL }), 'audio/mpeg')).url;
+              await speak(s.text, { apiKey: this.voiceKey!, voiceId, model: DEFAULT_VOICE_MODEL }), 'audio/mpeg')).url;
           }
           voice = 'natural';
         } catch (e) {
           // Recording failed part way: the browser voice reads all of it instead.
           error = e instanceof VoiceError ? e.message : `Recording failed: ${(e as Error).message}`;
+          // Refused for money or access: stop asking for a while, the device voice covers it.
+          if (e instanceof VoiceError && e.status && [401, 402, 403, 429].includes(e.status)) {
+            this.voicePausedUntil = Date.now() + 6 * 3_600_000;
+            this.voiceRefusal = e.message.slice(0, 160);
+          }
           for (const s of segments) { delete s.audioUrl; delete s.audioKey; }
           this.logger.warn(`Audio guide voice ${p.slug}: ${error}`);
         }
@@ -375,7 +385,7 @@ export class AudioGuidesService implements OnModuleInit {
     ]);
     return {
       fee: s.fee, charging: s.charging, currency: s.currency,
-      naturalVoice: this.naturalVoice, voiceId, defaultVoiceId: DEFAULT_VOICE_ID, polish: !!this.ai,
+      naturalVoice: this.naturalVoice, voicePaused: this.naturalVoice && !this.voiceUsable ? this.voiceRefusal : null, voiceId, defaultVoiceId: DEFAULT_VOICE_ID, polish: !!this.ai,
       guides: guides.map((g) => ({
         slug: g.property.slug, name: g.property.name, image: g.property.heroImageUrl,
         owner: g.property.developer?.companyName ?? g.property.listedByAgent?.displayName ?? 'e-resi',
