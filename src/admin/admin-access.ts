@@ -9,7 +9,7 @@ export const ADMIN_PAGES = [
   'properties', 'listings', 'rentals', 'reels', 'neighbourhoods',
   'billing', 'invoices', 'listing-fees', 'agent-fees', 'listing-plans', 'pricing',
   'production', 'services', 'homepage', 'agent-templates',
-  'analytics', 'traffic', 'audit', 'support', 'notifications', 'comms', 'advisor', 'system', 'team', 'exchange',
+  'analytics', 'traffic', 'audit', 'support', 'notifications', 'comms', 'advisor', 'system', 'team', 'exchange', 'audio-guides',
 ] as const;
 export type AdminPage = (typeof ADMIN_PAGES)[number];
 
@@ -18,8 +18,8 @@ export const ADMIN_ROLES: Record<string, { label: string; pages: AdminPage[] | '
   OWNER: { label: 'Owner', pages: 'ALL' },
   OPERATIONS: { label: 'Operations', pages: ['users', 'developers', 'agents', 'invites', 'properties', 'listings', 'rentals', 'reels', 'neighbourhoods', 'production', 'services', 'support', 'notifications'] },
   SUPPORT: { label: 'Support', pages: ['users', 'developers', 'agents', 'rentals', 'support', 'notifications'] },
-  FINANCE: { label: 'Finance', pages: ['billing', 'invoices', 'listing-fees', 'agent-fees', 'listing-plans', 'pricing', 'services', 'analytics', 'exchange'] },
-  CONTENT: { label: 'Content', pages: ['properties', 'listings', 'reels', 'neighbourhoods', 'homepage', 'agent-templates'] },
+  FINANCE: { label: 'Finance', pages: ['billing', 'invoices', 'listing-fees', 'agent-fees', 'listing-plans', 'pricing', 'services', 'analytics', 'exchange', 'audio-guides'] },
+  CONTENT: { label: 'Content', pages: ['properties', 'listings', 'reels', 'neighbourhoods', 'homepage', 'agent-templates', 'audio-guides'] },
   GROWTH: { label: 'Growth', pages: ['invites', 'developers', 'agents', 'analytics', 'traffic', 'comms', 'advisor'] },
   CUSTOM: { label: 'Custom', pages: [] },
 };
@@ -35,6 +35,7 @@ const ROUTES: [string, (AdminPage | '*')[]][] = [
   ['admin/comms', ['comms']],
   ['admin/advisor', ['advisor']],
   ['admin/exchange', ['exchange']],
+  ['admin/audio-guides', ['audio-guides']],
   ['admin/landlord', ['listing-plans', 'pricing']],
   ['admin/app-releases', ['system']],
   ['admin/support/unread', ['*']], ['admin/support', ['support']],
@@ -52,7 +53,7 @@ const ROUTES: [string, (AdminPage | '*')[]][] = [
   ['admin/billing', ['billing', 'invoices']],
   ['admin/system/notifications', ['notifications', 'system']], ['admin/system/broadcast', ['notifications', 'system']],
   ['admin/system', ['system']],
-  ['admin/pricing/settings', ['pricing', 'reels', 'listing-plans', 'system', 'agent-templates']],
+  ['admin/pricing/settings', ['pricing', 'reels', 'listing-plans', 'system', 'agent-templates', 'audio-guides']],
   ['admin/pricing', ['pricing', 'listing-plans']],
   ['admin/listings', ['listings']],
   ['admin/reels', ['reels']],
@@ -69,6 +70,7 @@ const ROUTES: [string, (AdminPage | '*')[]][] = [
   ['neighborhoods', ['neighbourhoods']],
   ['support', ['support']],
   ['reels', ['reels']],
+  ['audio-guides', ['audio-guides', 'properties', 'listings']],
   ['production-tiers', ['pricing', 'production']],
   ['site', ['homepage']],
   ['properties', ['properties', 'listings', 'homepage']],

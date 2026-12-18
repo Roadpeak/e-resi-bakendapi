@@ -11,6 +11,7 @@ import { InvitesModule } from './invites/invites.module.js';
 import { ReelsModule } from './reels/reels.module.js';
 import { LandlordModule } from './landlord/landlord.module.js';
 import { ExchangeModule } from './exchange/exchange.module.js';
+import { AudioGuidesModule } from './audio-guides/audio-guides.module.js';
 import { ManagedListingsModule } from './managed-listings/managed-listings.module.js';
 import { ServiceRequestsModule } from './service-requests/service-requests.module.js';
 import { SiteModule } from './site/site.module.js';
@@ -53,6 +54,7 @@ import { AppService } from './app.service.js';
     ReelsModule,
     LandlordModule,
     ExchangeModule,
+    AudioGuidesModule,
     ServiceRequestsModule,
     ManagedListingsModule,
     SiteModule,

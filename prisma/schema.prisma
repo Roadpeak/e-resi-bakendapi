@@ -328,6 +328,8 @@ model User {
   lastSeenAt          DateTime?
   /// Turned off "new Exchange opportunity" emails (in-app notices still show).
   exchangeAlertsOff   Boolean          @default(false)
+  /// Admin made the audio guide free on every listing this account owns.
+  audioGuideFree      Boolean          @default(false)
   createdAt           DateTime         @default(now())
   updatedAt           DateTime         @updatedAt
 
@@ -1161,6 +1163,7 @@ model MandateRequest {
 model Property {
   id                          String            @id @default(cuid())
   reels                       Reel[]
+  audioGuide                  AudioGuide?
   slug                        String            @unique
   name                        String
   tagline                     String?
@@ -2516,6 +2519,8 @@ enum InvoiceKind {
   AGENT_TEMPLATE
   /// One-time unlock of property reels for an agent or developer.
   REELS_UNLOCK
+  /// One-time unlock of the smart audio guide on one listing.
+  AUDIO_GUIDE
   /// A landlord's one-time fee to put a rental live.
   LANDLORD_LISTING
   /// e-resi Exchange: a lead campaign's budget.
@@ -3983,4 +3988,36 @@ model ExchangeEvent {
   createdAt  DateTime @default(now())
 
   @@index([campaignId])
+}
+
+/// The smart audio guide on one listing: a spoken walk through the page,
+/// unlocked per listing (paid unless admin made it free), with its script
+/// and voice recordings. Rebuilt when the listing changes.
+model AudioGuide {
+  id           String    @id @default(cuid())
+  propertyId   String    @unique
+  property     Property  @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  unlockedAt   DateTime?
+  /// How it was unlocked: PAID, FREE (pricing off / free account) or ADMIN.
+  unlockedBy   String?
+  invoiceId    String?
+  /// The owner can take it off the page without losing it.
+  enabled      Boolean   @default(true)
+  /// NONE | BUILDING | READY | FAILED
+  status       String    @default("NONE")
+  error        String?
+  /// { segments: [...] } with an audioUrl per segment when a natural voice made them.
+  script       Json?
+  sourceHash   String?
+  /// natural | browser
+  voice        String?
+  builtAt      DateTime?
+  plays        Int       @default(0)
+  finishes     Int       @default(0)
+  /// What listeners chose: { "tour:3d": 4, "book": 2, ... }
+  actions      Json?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([unlockedAt])
 }
