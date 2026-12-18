@@ -240,7 +240,7 @@ export class AudioGuidesService implements OnModuleInit {
     const owner = p && ownerUserId(p);
     if (p && owner) {
       const base = p.listedByAgent ? '/agent/listings' : '/dashboard/properties';
-      void this.notifications.createNotification(owner, 'GENERAL', `Audio guide on for ${p.name}`,
+      void this.notifications.createNotification(owner, 'GENERAL', `Smart audio guide on for ${p.name}`,
         'Visitors can now listen to a guided walk through your listing. It takes a few minutes to record.', p.id, 'Property', `${base}/${p.slug}/audio-guide`).catch(() => undefined);
     }
   }
@@ -427,7 +427,7 @@ export class AudioGuidesService implements OnModuleInit {
         await this.markUnlocked(w.propertyId, 'ADMIN');
       }
       void this.notifications.createNotification(userId, 'GENERAL', 'The smart audio guide is free for you',
-        'Turn it on for any of your listings at no cost: open a listing and choose Audio guide.', undefined, undefined, '/dashboard/properties').catch(() => undefined);
+        'Turn it on for any of your listings at no cost: open a listing and choose Smart audio guide.', undefined, undefined, '/dashboard/properties').catch(() => undefined);
     }
     return { ok: true };
   }
