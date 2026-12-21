@@ -124,12 +124,42 @@ export class ExchangeService implements OnModuleInit {
 
   async apply(userId: string, dto: { kind: 'PORTAL' | 'AGENCY' | 'MARKETER' | 'AGENT'; name: string; website?: string; contactEmail?: string; phone?: string; description?: string }) {
     const has = await this.prisma.exchangePartner.findUnique({ where: { userId } });
-    if (has) return has;
-    const p = await this.prisma.exchangePartner.create({
-      data: { kind: dto.kind, name: dto.name.trim(), userId, website: dto.website?.trim() || null, contactEmail: dto.contactEmail?.trim() || null, phone: dto.phone?.trim() || null, description: dto.description?.trim() || null, payoutAccount: dto.phone?.trim() || null },
-    });
-    await this.event('partner.applied', { partnerId: p.id, name: p.name }, null, userId);
+    // Someone turned down may correct their details and apply again; every other status stands.
+    if (has && has.status !== 'REJECTED') return has;
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { email: true, firstName: true, role: true } });
+    if (user?.role === 'AGENT') throw new BadRequestException('e-resi agents already take part: open Sales opportunities in your dashboard');
+    const details = {
+      kind: dto.kind, name: dto.name.trim(), website: dto.website?.trim() || null, contactEmail: dto.contactEmail?.trim() || user?.email || null,
+      phone: dto.phone?.trim() || null, description: dto.description?.trim() || null,
+    };
+    const p = has
+      ? await this.prisma.exchangePartner.update({ where: { id: has.id }, data: { ...details, status: 'PENDING', rejectedReason: null } })
+      : await this.prisma.exchangePartner.create({ data: { ...details, userId, payoutAccount: details.phone } });
+    await this.event('partner.applied', { partnerId: p.id, name: p.name, again: !!has }, null, userId);
+    void this.applicationReceived(p, user);
     return p;
+  }
+
+  /** Tells the applicant it arrived, and every admin that it needs a decision. Never holds up the application. */
+  private async applicationReceived(p: ExchangePartner, user: { email: string; firstName: string } | null) {
+    const app = process.env.APP_URL ?? process.env.FRONTEND_URL ?? 'https://e-resi.com';
+    try {
+      this.notify(p.userId, 'We have your partner application', 'e-resi checks every partner, usually within a working day. We’ll email you the decision.', '/account/partner');
+      if (user) {
+        await this.mail.sendNotice(user.email, 'We have your partner application', 'We have your partner application',
+          `Thanks ${user.firstName || ''}`.trim() + `. We’re checking the details for ${p.name}, usually within a working day, and will email you the decision. Once approved you can join campaigns, send buyers and create API keys.`,
+          { label: 'See your application', url: `${app}/account/partner` }, { icon: 'partner' });
+      }
+      const title = `New partner application: ${p.name}`;
+      const body = `${p.name} (${p.kind.toLowerCase()}) has applied to become an e-resi Exchange partner. They can’t join campaigns until you approve them.`;
+      const admins = await this.prisma.user.findMany({ where: { role: 'ADMIN', isActive: true }, select: { id: true, email: true } });
+      for (const a of admins) {
+        this.notify(a.id, title, body, '/admin/exchange?tab=partners');
+        await this.mail.sendNotice(a.email, title, title, body, { label: 'Review the application', url: `${app}/admin/exchange?tab=partners` }, { icon: 'partner' });
+      }
+    } catch (e) {
+      this.logger.error(`Partner application ${p.id}: ${(e as Error).message}`);
+    }
   }
 
   async updatePartner(p: ExchangePartner, dto: Partial<{ payoutMethod: string; payoutAccount: string; webhookUrl: string; website: string; phone: string; description: string }>) {
@@ -708,7 +738,7 @@ export class ExchangeService implements OnModuleInit {
     if (reason.trim().length < 5) throw new BadRequestException('Say what is wrong with this lead');
     const u = await this.prisma.exchangeLead.update({ where: { id: leadId }, data: { status: 'DISPUTED', disputeReason: reason.trim() } });
     await this.event('lead.disputed', { leadId, reason }, l.campaignId, userId);
-    this.notify(l.partner.userId, 'A lead was disputed', `The developer questioned a lead for ${l.campaign.name}: ${reason}. e-resi will decide.`, '/partner?tab=leads');
+    this.notify(l.partner.userId, 'A lead was disputed', `The developer questioned a lead for ${l.campaign.name}: ${reason}. e-resi will decide.`, '/account/partner?tab=leads');
     this.webhook(l.partner, 'lead.status', { id: l.id, status: 'DISPUTED', reason });
     return u;
   }
@@ -829,7 +859,7 @@ export class ExchangeService implements OnModuleInit {
     if (!p.agentProfileId) return null;
     return (await this.prisma.agentProfile.findUnique({ where: { id: p.agentProfileId }, select: { userId: true } }))?.userId ?? null;
   }
-  private partnerPath(p: ExchangePartner, campaignId: string) { return p.agentProfileId ? `/agent/opportunities/${campaignId}` : `/partner?campaign=${campaignId}`; }
+  private partnerPath(p: ExchangePartner, campaignId: string) { return p.agentProfileId ? `/agent/opportunities/${campaignId}` : `/account/partner/campaigns/${campaignId}`; }
 
   /** The partner moves their buyer along (contacted, viewing, negotiation). Later steps are the developer's. */
   async partnerStep(p: ExchangePartner, prospectId: string, status: ExchangeProspectStatus, note?: string) {
@@ -913,7 +943,7 @@ export class ExchangeService implements OnModuleInit {
       await tx.exchangeSale.update({ where: { id: sale.id }, data: { status: 'PAYABLE', paidAt: new Date() } });
     });
     await this.event('sale.commission_paid', { saleId: sale.id }, sale.campaignId, null);
-    this.notify(sale.partner.userId ?? (await this.agentUser(sale.partner)), 'Commission ready to withdraw', `${sale.campaign.name}: ${sale.campaign.currency} ${net.toLocaleString()} is available.`, sale.partner.agentProfileId ? '/agent/earnings' : '/partner?tab=earnings');
+    this.notify(sale.partner.userId ?? (await this.agentUser(sale.partner)), 'Commission ready to withdraw', `${sale.campaign.name}: ${sale.campaign.currency} ${net.toLocaleString()} is available.`, sale.partner.agentProfileId ? '/agent/earnings' : '/account/partner?tab=earnings');
   }
 
   async prospectsForDeveloper(userId: string, campaignId: string) {
@@ -986,7 +1016,7 @@ export class ExchangeService implements OnModuleInit {
         : { kind: 'payout.failed', ref: `payout:${po.id}`, key: `payout-failed:${po.id}`, memo: reason, entries: [{ account: acct.hold(po.partnerId), amount: po.amount, partnerId: po.partnerId }, { account: acct.available(po.partnerId), amount: -po.amount, partnerId: po.partnerId }] });
       await tx.exchangePayout.update({ where: { id }, data: paid ? { status: 'PAID', reference: reference!.trim(), paidAt: new Date(), processedById: adminId } : { status: 'FAILED', failureReason: reason?.trim() || 'Payment failed', processedById: adminId } });
     });
-    this.notify(po.partner.userId ?? (await this.agentUser(po.partner)), paid ? 'Payout sent' : 'Payout failed', paid ? `KES ${po.amount.toLocaleString()} was sent (ref ${reference}).` : `KES ${po.amount.toLocaleString()} is back in your available balance: ${reason ?? 'payment failed'}.`, po.partner.agentProfileId ? '/agent/earnings' : '/partner?tab=earnings');
+    this.notify(po.partner.userId ?? (await this.agentUser(po.partner)), paid ? 'Payout sent' : 'Payout failed', paid ? `KES ${po.amount.toLocaleString()} was sent (ref ${reference}).` : `KES ${po.amount.toLocaleString()} is back in your available balance: ${reason ?? 'payment failed'}.`, po.partner.agentProfileId ? '/agent/earnings' : '/account/partner?tab=earnings');
     return this.prisma.exchangePayout.findUnique({ where: { id } });
   }
 
@@ -1058,7 +1088,16 @@ export class ExchangeService implements OnModuleInit {
   async setPartnerStatus(adminId: string, id: string, status: 'APPROVED' | 'REJECTED' | 'SUSPENDED', reason?: string) {
     const p = await this.prisma.exchangePartner.update({ where: { id }, data: { status, rejectedReason: status === 'APPROVED' ? null : reason?.trim() || null, ...(status === 'APPROVED' && { verifiedAt: new Date() }) } });
     await this.event('partner.status', { partnerId: id, status, reason }, null, adminId);
-    this.notify(p.userId ?? (await this.agentUser(p)), status === 'APPROVED' ? 'Welcome to e-resi Exchange' : status === 'SUSPENDED' ? 'Your Exchange account is suspended' : 'Your Exchange application', status === 'APPROVED' ? 'You can now join campaigns and create API keys.' : reason ?? 'Contact e-resi for details.', p.agentProfileId ? '/agent/opportunities' : '/partner');
+    const title = status === 'APPROVED' ? 'Welcome to e-resi Exchange' : status === 'SUSPENDED' ? 'Your Exchange account is suspended' : 'Your Exchange application';
+    const body = status === 'APPROVED' ? 'You’re approved. You can now join campaigns, send buyers and create API keys.' : reason?.trim() || 'Contact e-resi for details.';
+    this.notify(p.userId ?? (await this.agentUser(p)), title, body, p.agentProfileId ? '/agent/opportunities' : '/account/partner');
+    // Outside partners aren't on e-resi every day, so the decision goes to their inbox too.
+    const user = p.userId ? await this.prisma.user.findUnique({ where: { id: p.userId }, select: { email: true } }) : null;
+    if (user) {
+      const app = process.env.APP_URL ?? process.env.FRONTEND_URL ?? 'https://e-resi.com';
+      void this.mail.sendNotice(user.email, title, title, status === 'REJECTED' ? `We can’t approve ${p.name} yet: ${body} You can correct your details and apply again.` : body,
+        { label: status === 'APPROVED' ? 'Open your partner page' : 'See your application', url: `${app}/account/partner` }, { icon: 'partner' });
+    }
     return p;
   }
 
