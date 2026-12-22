@@ -14,6 +14,7 @@ import type {
 } from './dto/managed-listings.dto.js';
 import { claimCode, contactData } from './managed-contact.js';
 import { ManagedMailService, type ManagedRow } from './managed-mail.service.js';
+import { ClaimAssistantService } from './claim-assistant.service.js';
 
 const DAY = 86_400_000;
 
@@ -41,6 +42,7 @@ export class ManagedListingsService {
     private readonly plans: ListingPlanService,
     private readonly events: PlatformEventsService,
     private readonly auth: AuthService,
+    private readonly assistant: ClaimAssistantService,
   ) {}
 
   // ─── Admin: read ──────────────────────────────────────────────────────────
@@ -391,14 +393,27 @@ export class ManagedListingsService {
       live: this.mailer.isLive(m),
     };
     // A used link is not a secret any more: give away nothing personal.
-    if (claimed) return { ...base, owner: null, stats: null, fee: null, unsubscribed: true };
+    if (claimed) return { ...base, owner: null, stats: null, showcase: null, fee: null, unsubscribed: true };
     return {
       ...base,
       owner: { ownerName: m.ownerName, contactName: m.contactName, email: m.email, phone: m.phone, logoUrl: m.logoUrl },
       stats: await this.mailer.stats(m),
+      showcase: await this.assistant.showcase(m),
       fee: fee && fee.amount > 0 ? fee : null,
       unsubscribed: !!m.unsubscribedAt || !m.email,
     };
+  }
+
+  /** The claim page's guide answers a question; null means the page answers from its own list. */
+  async ask(code: string, question: string, lang: string, history: { q: string; a: string }[]) {
+    const v = await this.open(code, false);
+    if (v.claimed || !v.showcase) return { answer: null };
+    const answer = await this.assistant.ask(code, {
+      name: v.name, type: v.type, ownerKind: v.ownerKind, live: v.live,
+      firstName: v.owner?.contactName?.split(' ')[0] ?? null, company: v.owner?.ownerName ?? null,
+      showcase: v.showcase, stats: v.stats, fee: v.fee,
+    }, question, lang, history);
+    return { answer };
   }
 
   /** Create a developer account from the link and take the listing over. */
