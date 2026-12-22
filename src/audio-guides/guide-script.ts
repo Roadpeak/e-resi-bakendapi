@@ -166,7 +166,7 @@ export function buildScript(f: GuideFacts): GuideSegment[] {
     const kinds = list([f.tours.three && 'a 3D walkthrough', f.tours.film && 'a walk-through film', f.tours.vr && 'a 360 degree view'].filter(Boolean) as string[]);
     seg.push({
       id: 'tours', section: 'tours',
-      text: `This is one of the best parts. ${f.name} has ${kinds}, so you can look inside without travelling. Would you like to try it now? I'll be here when you come back.`,
+      text: `This is one of the best parts. ${f.name} has ${kinds}, so you can look inside without travelling.${f.tours.three || f.tours.vr ? ` Inside, I'll walk you round room by room and answer your questions.` : ''} Would you like to try it now?`,
       options: [...tours, KEEP_GOING],
     });
   }

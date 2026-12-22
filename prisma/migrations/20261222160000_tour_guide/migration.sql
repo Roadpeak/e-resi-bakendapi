@@ -1,0 +1,2 @@
+ALTER TABLE "TwinWaypoint" ADD COLUMN IF NOT EXISTS "guide" JSONB;
+ALTER TABLE "AudioGuide" ADD COLUMN IF NOT EXISTS "tourQuestions" JSONB;

@@ -2,7 +2,8 @@ import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { UserRole } from '@prisma/client';
-import { IsBoolean, IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { Type } from 'class-transformer';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsNotEmpty, IsObject, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { Public } from '../common/decorators/public.decorator.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
@@ -17,6 +18,16 @@ class EventDto {
   @IsOptional() @IsString() @MaxLength(80) action?: string;
 }
 
+class TurnDto { @IsString() @MaxLength(600) q!: string; @IsString() @MaxLength(1200) a!: string; }
+class TourAskDto {
+  @IsString() @IsNotEmpty() @MaxLength(400) question!: string;
+  @IsOptional() @IsString() @MaxLength(60) twinId?: string;
+  @IsOptional() @IsString() @MaxLength(60) stopId?: string;
+  @IsOptional() @IsString() @MaxLength(60) visitor?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(6) @ValidateNested({ each: true }) @Type(() => TurnDto) history?: TurnDto[];
+}
+class RoomDto { @IsObject() guide!: Record<string, unknown>; }
+
 type Viewer = { id: string; role: UserRole };
 
 @ApiTags('Audio guide')
@@ -30,6 +41,17 @@ export class AudioGuidesController {
   @Get(':slug')
   @ApiOperation({ summary: 'Public: the audio guide for a listing, when its owner has one on' })
   get(@Param('slug') slug: string) { return this.guides.publicGuide(slug); }
+
+  @Public()
+  @Get(':slug/tour')
+  @ApiOperation({ summary: 'Public: what the guide says inside the 3D and VR tours' })
+  tour(@Param('slug') slug: string) { return this.guides.publicTour(slug); }
+
+  @Public()
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Post(':slug/ask')
+  @ApiOperation({ summary: 'Public: a question asked in a room of the tour' })
+  ask(@Param('slug') slug: string, @Body() dto: TourAskDto) { return this.guides.ask(slug, dto); }
 
   @Public()
   @Throttle({ default: { limit: 60, ttl: 60_000 } })
@@ -52,6 +74,13 @@ export class AudioGuidesController {
   @ApiBearerAuth()
   @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
   setEnabled(@Param('slug') slug: string, @Body() dto: EnabledDto, @CurrentUser() user: Viewer) { return this.guides.setEnabled(slug, user, dto.enabled); }
+
+  @Patch(':slug/rooms/:waypointId')
+  @ApiBearerAuth()
+  @Roles(UserRole.DEVELOPER, UserRole.AGENT, UserRole.ADMIN)
+  saveRoom(@Param('slug') slug: string, @Param('waypointId') waypointId: string, @Body() dto: RoomDto, @CurrentUser() user: Viewer) {
+    return this.guides.saveRoom(slug, user, waypointId, dto.guide);
+  }
 
   @Post(':slug/rebuild')
   @ApiBearerAuth()

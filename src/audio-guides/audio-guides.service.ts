@@ -11,6 +11,8 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { StorageService } from '../media/storage.service.js';
 import { canManageProperty, OWNER_INCLUDE, ownerUserId } from '../properties/property-owner.js';
 import { buildScript, numbersIn, type GuideFacts, type GuideSegment } from './guide-script.js';
+import { GuideAi } from '../common/guide-ai.js';
+import { buildTourScript, cleanRoomGuide, homeTypeFor, linesOf, matchAnswer, type HomeType, type RoomGuide, type TourAnswer, type TourScript, type TourTwinFacts } from './tour-script.js';
 import { DEFAULT_VOICE_ID, DEFAULT_VOICE_MODEL, speak, VoiceError } from './voice.js';
 
 /**
@@ -30,6 +32,7 @@ const SETTINGS = [
 const MODEL = 'claude-opus-5-5';
 
 type Viewer = { id: string; role: UserRole | string };
+type TourQuestion = { q: string; room: string | null; answered: boolean; at: string };
 type FreeReason = 'pricing-off' | 'free-account' | 'admin-free' | 'eresi' | null;
 
 const LISTING_INCLUDE = {
@@ -41,6 +44,14 @@ const LISTING_INCLUDE = {
   media: { where: { type: { in: ['PHOTO', 'DRONE_PHOTO'] } }, select: { url: true, title: true } },
   amenities: { select: { name: true, type: true, distance: true } },
   constructionUpdates: { orderBy: { date: 'desc' }, take: 1, select: { title: true, date: true } },
+  digitalTwins: {
+    orderBy: [{ isPrimary: 'desc' }, { order: 'asc' }, { createdAt: 'asc' }],
+    select: {
+      id: true, label: true, kind: true, scaleVerified: true,
+      waypoints: { orderBy: { order: 'asc' }, select: { id: true, label: true, caption: true, posX: true, posY: true, posZ: true, floor: true, guide: true, route: true } },
+      tags: { select: { title: true, body: true, posX: true, posY: true, posZ: true, floor: true } },
+    },
+  },
 } satisfies Prisma.PropertyInclude;
 type Listing = Prisma.PropertyGetPayload<{ include: typeof LISTING_INCLUDE }>;
 
@@ -56,6 +67,9 @@ export class AudioGuidesService implements OnModuleInit {
   private voicePausedUntil = 0;
   private voiceRefusal: string | null = null;
   private readonly building = new Set<string>();
+  /** Asked to build again while a build was running: done right after it. */
+  private readonly again = new Set<string>();
+  private readonly tourAi: GuideAi;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -68,6 +82,7 @@ export class AudioGuidesService implements OnModuleInit {
     const key = config.get<string>('ANTHROPIC_API_KEY');
     this.ai = key ? new Anthropic({ apiKey: key }) : null;
     this.voiceKey = config.get<string>('ELEVENLABS_API_KEY') || null;
+    this.tourAi = new GuideAi('TourGuideAi', key, 60);
   }
 
   async onModuleInit() {
@@ -149,8 +164,25 @@ export class AudioGuidesService implements OnModuleInit {
     };
   }
 
-  private hashOf(f: GuideFacts) {
-    return createHash('sha256').update(JSON.stringify({ ...f, v: 1 })).digest('hex').slice(0, 32);
+  private homeTypes(p: Listing): HomeType[] {
+    return p.unitTypes.map((t) => {
+      const left = t.units.length ? t.units.filter((u) => u.status === 'AVAILABLE').length : t.availableCount;
+      return { name: t.name, bedrooms: t.bedrooms, bathrooms: t.bathrooms, sqm: t.sqm ?? null, priceFrom: t.priceFrom ?? null, left };
+    });
+  }
+
+  private twinsOf(p: Listing): TourTwinFacts[] {
+    return p.digitalTwins.map((t) => ({
+      id: t.id, label: t.label, kind: t.kind,
+      stops: t.waypoints.map((w) => ({ id: w.id, label: w.label, caption: w.caption, pos: [w.posX, w.posY, w.posZ] as [number, number, number], floor: w.floor, guide: (w.guide as RoomGuide | null) ?? null })),
+      tags: t.tags.map((g) => ({ title: g.title, body: g.body, pos: [g.posX, g.posY, g.posZ] as [number, number, number], floor: g.floor })),
+    }));
+  }
+
+  /** Changes when anything either guide says could change: the listing, the rooms, their details. */
+  private hashOf(f: GuideFacts, p?: Listing) {
+    const extra = p ? { homeTypes: this.homeTypes(p), twins: this.twinsOf(p) } : {};
+    return createHash('sha256').update(JSON.stringify({ ...f, ...extra, v: 2 })).digest('hex').slice(0, 32);
   }
 
   // ─── Owner ─────────────────────────────────────────────────────────────────
@@ -176,9 +208,15 @@ export class AudioGuidesService implements OnModuleInit {
       enabled: g?.enabled ?? true,
       status: g?.status ?? 'NONE', error: g?.error ?? null, builtAt: g?.builtAt ?? null,
       voice: g?.voice ?? (this.naturalVoice ? 'natural' : 'browser'),
-      stale: !!g?.unlockedAt && g.sourceHash !== this.hashOf(this.facts(p)),
+      stale: !!g?.unlockedAt && g.sourceHash !== this.hashOf(this.facts(p), p),
       segments: segments.map(({ id, section, text, for: who, options, audioUrl }) => ({ id, section, text, for: who ?? null, options: options ?? [], audioUrl: audioUrl ?? null })),
       stats: { plays: g?.plays ?? 0, finishes: g?.finishes ?? 0, actions: (g?.actions as Record<string, number> | null) ?? {} },
+      rooms: p.digitalTwins.map((t) => ({
+        id: t.id, label: t.label, scaleVerified: t.scaleVerified,
+        stops: t.waypoints.map((w) => ({ id: w.id, label: w.label, caption: w.caption, guide: (w.guide as RoomGuide | null) ?? null })),
+      })),
+      questions: ((g?.tourQuestions as TourQuestion[] | null) ?? []).slice(0, 100),
+      tour: this.tourOf(g?.script),
     };
   }
 
@@ -249,19 +287,24 @@ export class AudioGuidesService implements OnModuleInit {
 
   /** Write the words, then record them. Unchanged words keep their recording. */
   async build(propertyId: string, force = false) {
-    if (this.building.has(propertyId)) return;
+    if (this.building.has(propertyId)) { this.again.add(propertyId); return; }
     this.building.add(propertyId);
     try {
       const p = await this.prisma.property.findUnique({ where: { id: propertyId }, include: LISTING_INCLUDE });
       if (!p?.audioGuide?.unlockedAt) return;
       const facts = this.facts(p);
-      const hash = this.hashOf(facts);
+      const hash = this.hashOf(facts, p);
       if (!force && p.audioGuide.status === 'READY' && p.audioGuide.sourceHash === hash) return;
       await this.prisma.audioGuide.update({ where: { propertyId }, data: { status: 'BUILDING', error: null } });
 
       const plain = buildScript(facts);
       const segments = await this.polish(plain);
-      const before = new Map(((p.audioGuide.script as { segments?: GuideSegment[] } | null)?.segments ?? []).filter((s) => s.audioUrl && s.audioKey).map((s) => [s.audioKey!, s.audioUrl!]));
+      const tour = await this.polishTour(buildTourScript({ ...facts, homeTypes: this.homeTypes(p) }, this.twinsOf(p)));
+      const old = p.audioGuide.script as { segments?: GuideSegment[]; tour?: TourScript } | null;
+      const before = new Map([
+        ...(old?.segments ?? []).filter((s) => s.audioUrl && s.audioKey).map((s) => [s.audioKey!, s.audioUrl!] as const),
+        ...(old?.tour ? linesOf(old.tour).map((l) => l.line) : []).filter((l) => l.audioUrl && l.audioKey).map((l) => [l.audioKey!, l.audioUrl!] as const),
+      ]);
 
       let voice: 'natural' | 'browser' = 'browser';
       let error: string | null = null;
@@ -269,12 +312,14 @@ export class AudioGuidesService implements OnModuleInit {
       if (this.voiceUsable) {
         const voiceId = await this.pricing.getSetting('audio_guide_voice_id', DEFAULT_VOICE_ID);
         try {
-          for (const s of segments) {
-            const key = createHash('sha256').update(`${voiceId}|${DEFAULT_VOICE_MODEL}|${s.text}`).digest('hex').slice(0, 24);
-            s.audioKey = key;
-            s.audioUrl = before.get(key) ?? (await this.storage.upload('tours', `guide-${p.slug}-${s.id}-${key.slice(0, 8)}.mp3`,
-              await speak(s.text, { apiKey: this.voiceKey!, voiceId, model: DEFAULT_VOICE_MODEL }), 'audio/mpeg')).url;
-          }
+          const record = async (id: string, l: { text: string; audioUrl?: string; audioKey?: string }) => {
+            const key = createHash('sha256').update(`${voiceId}|${DEFAULT_VOICE_MODEL}|${l.text}`).digest('hex').slice(0, 24);
+            l.audioKey = key;
+            l.audioUrl = before.get(key) ?? (await this.storage.upload('tours', `guide-${p.slug}-${id.slice(0, 40)}-${key.slice(0, 8)}.mp3`,
+              await speak(l.text, { apiKey: this.voiceKey!, voiceId, model: DEFAULT_VOICE_MODEL }), 'audio/mpeg')).url;
+          };
+          for (const s of segments) await record(s.id, s);
+          for (const { id, line } of linesOf(tour)) await record(`t-${id}`, line);
           voice = 'natural';
         } catch (e) {
           // Recording failed part way: the browser voice reads all of it instead.
@@ -285,19 +330,35 @@ export class AudioGuidesService implements OnModuleInit {
             this.voiceRefusal = e.message.slice(0, 160);
           }
           for (const s of segments) { delete s.audioUrl; delete s.audioKey; }
+          for (const { line } of linesOf(tour)) { delete line.audioUrl; delete line.audioKey; }
           this.logger.warn(`Audio guide voice ${p.slug}: ${error}`);
         }
       }
       await this.prisma.audioGuide.update({
         where: { propertyId },
-        data: { status: 'READY', error, voice, sourceHash: hash, builtAt: new Date(), script: { segments } as unknown as Prisma.InputJsonValue },
+        data: { status: 'READY', error, voice, sourceHash: hash, builtAt: new Date(), script: { segments, tour } as unknown as Prisma.InputJsonValue },
       });
     } catch (e) {
       await this.prisma.audioGuide.update({ where: { propertyId }, data: { status: 'FAILED', error: (e as Error).message.slice(0, 300) } }).catch(() => undefined);
       throw e;
     } finally {
       this.building.delete(propertyId);
+      if (this.again.delete(propertyId)) void this.build(propertyId).catch((e) => this.logger.warn(`Audio guide ${propertyId}: ${(e as Error).message}`));
     }
+  }
+
+  /** The room introductions sound like a person, the same way and with the same number check. */
+  private async polishTour(t: TourScript): Promise<TourScript> {
+    const intros = t.twins.flatMap((w) => w.stops.map((s) => ({ id: s.id, section: null, text: s.intro.text }) as GuideSegment));
+    if (!intros.length) return t;
+    const done = new Map((await this.polish(intros)).map((s) => [s.id, s.text]));
+    for (const w of t.twins) for (const s of w.stops) s.intro.text = done.get(s.id) ?? s.intro.text;
+    return t;
+  }
+
+  private tourOf(script: unknown): TourScript | null {
+    const t = (script as { tour?: TourScript } | null)?.tour;
+    return t?.twins ? t : null;
   }
 
   /**
@@ -346,6 +407,76 @@ export class AudioGuidesService implements OnModuleInit {
     if (!p || !g?.unlockedAt || !g.enabled || !g.script || !['ACTIVE', 'OFF_PLAN', 'SOLD_OUT'].includes(p.status)) return { available: false as const };
     const segments = ((g.script as { segments?: GuideSegment[] }).segments ?? []).map(({ audioKey: _k, ...s }) => s);
     return { available: true as const, voice: g.voice ?? 'browser', segments };
+  }
+
+  /**
+   * The guide inside the 3D and VR tours. A listing changed since the words
+   * were written is rebuilt in the background; the visitor gets the current
+   * words now, and rooms added since are spoken by the page from their names.
+   */
+  async publicTour(slug: string) {
+    const p = await this.prisma.property.findUnique({ where: { slug }, select: { id: true, status: true, audioGuide: { select: { unlockedAt: true, enabled: true, status: true, script: true, voice: true } } } });
+    const g = p?.audioGuide;
+    if (!p || !g?.unlockedAt || !g.enabled || !['ACTIVE', 'OFF_PLAN', 'SOLD_OUT'].includes(p.status)) return { available: false as const };
+    const tour = this.tourOf(g.script);
+    if (!tour && g.status !== 'BUILDING') void this.build(p.id, true).catch((e) => this.logger.warn(`Tour guide ${slug}: ${(e as Error).message}`));
+    const strip = (t: TourScript) => JSON.parse(JSON.stringify(t, (k, v) => (k === 'audioKey' ? undefined : v))) as TourScript;
+    return { available: true as const, voice: g.voice ?? 'browser', tour: tour ? strip(tour) : null };
+  }
+
+  /**
+   * A question asked in a room. Written answers first, then Claude from the
+   * same facts, else an honest "I'll pass that on". Every question is kept
+   * for the owner, so they can see what buyers want to know.
+   */
+  async ask(slug: string, body: { question: string; twinId?: string; stopId?: string; history?: { q: string; a: string }[]; visitor?: string }) {
+    const p = await this.prisma.property.findUnique({ where: { slug }, include: LISTING_INCLUDE });
+    const g = p?.audioGuide;
+    if (!p || !g?.unlockedAt || !g.enabled) throw new NotFoundException('No guide here');
+    const question = body.question.replace(/\s+/g, ' ').trim().slice(0, 400);
+    const tour = this.tourOf(g.script);
+    const twin = tour?.twins.find((t) => t.twinId === body.twinId) ?? null;
+    const stop = twin?.stops.find((s) => s.id === body.stopId) ?? null;
+    const facts = this.facts(p);
+    const roomLabel = stop?.label ?? p.digitalTwins.flatMap((t) => t.waypoints).find((w) => w.id === body.stopId)?.label ?? null;
+
+    const groups: TourAnswer[][] = [stop?.answers ?? [], twin?.answers ?? [], tour?.general ?? []];
+    const hit = matchAnswer(question, groups);
+    let answer: string | null = hit?.line.text ?? null;
+    let source: 'written' | 'ai' | 'none' = hit ? 'written' : 'none';
+
+    if (!answer) {
+      const w = p.digitalTwins.flatMap((t) => t.waypoints).find((x) => x.id === body.stopId);
+      const twinRow = p.digitalTwins.find((t) => t.id === body.twinId);
+      const type = twinRow ? homeTypeFor(twinRow.label, this.homeTypes(p)) : null;
+      const context = {
+        listing: { name: facts.name, place: [facts.neighborhood, facts.city].filter(Boolean).join(', '), status: facts.status, priceFrom: facts.priceFrom, priceTo: facts.priceTo, currency: facts.currency, completion: facts.completionDate, features: facts.features, homeFeatures: facts.unitFeatures, petsAllowed: facts.petsAllowed, availableHomes: facts.availableUnits, nearby: facts.amenities.slice(0, 6), seller: facts.seller?.name ?? null, description: facts.description?.slice(0, 1200) ?? null },
+        thisHome: twinRow ? { model: twinRow.label, type } : null,
+        thisRoom: w ? { name: w.label, caption: w.caption, details: w.guide ?? null } : null,
+      };
+      const system = `You are the smart audio guide inside a 3D or VR tour of a property in Kenya, speaking to a buyer who is looking at ${roomLabel ? `the ${roomLabel}` : 'the home'}. Answer their question in one to three short spoken sentences, warm and plain, no lists, no markdown, no emojis. Use ONLY these facts: ${JSON.stringify(context)}. If the facts do not answer it, say you don't have that detail yet, that you've passed the question on to ${facts.seller?.name ?? 'the seller'}, and that they can ask when they book a viewing. Never invent sizes, prices, dates, finishes or legal or financial advice.`;
+      answer = await this.tourAi.answer(`${slug}:${body.visitor ?? 'anon'}`.slice(0, 120), system, question, (body.history ?? []).slice(-4));
+      if (answer) source = 'ai';
+    }
+    if (!answer) {
+      answer = `I don't have that detail yet, so I've passed your question on to ${facts.seller?.name ?? 'the seller'}. You can also ask when you book a viewing.`;
+    }
+
+    const answered = source === 'written' || (source === 'ai' && !/passed (your|the) question|don't have that detail/i.test(answer));
+    const list = [{ q: question, room: roomLabel, answered, at: new Date().toISOString() }, ...((g.tourQuestions as TourQuestion[] | null) ?? [])].slice(0, 300);
+    await this.prisma.audioGuide.update({ where: { id: g.id }, data: { tourQuestions: list as unknown as Prisma.InputJsonValue } }).catch(() => undefined);
+    return { answer, source, answerId: hit?.id ?? null };
+  }
+
+  /** The owner writes what the guide knows about one room. The guide is rewritten after. */
+  async saveRoom(slug: string, viewer: Viewer, waypointId: string, raw: unknown) {
+    const p = await this.managed(slug, viewer);
+    const w = p.digitalTwins.flatMap((t) => t.waypoints).find((x) => x.id === waypointId);
+    if (!w) throw new NotFoundException('That room is not in this listing’s tours');
+    const guide = cleanRoomGuide(raw);
+    await this.prisma.twinWaypoint.update({ where: { id: waypointId }, data: { guide: guide ? (guide as unknown as Prisma.InputJsonValue) : Prisma.DbNull } });
+    if (p.audioGuide?.unlockedAt) void this.build(p.id).catch((e) => this.logger.warn(`Audio guide ${p.slug}: ${(e as Error).message}`));
+    return this.ownerState(await this.listing(slug));
   }
 
   /** Counts only: how many listened, finished, and what they chose. */

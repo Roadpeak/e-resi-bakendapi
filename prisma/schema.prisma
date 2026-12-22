@@ -1761,6 +1761,11 @@ model TwinWaypoint {
   /// Set when the panorama was rendered, so a stale bake can be spotted.
   panoramaAt  DateTime?
 
+  /// What the smart audio guide knows about this room, entered by the owner:
+  /// { size, flooring, light, storage, included, notes, qa: [{ q, a }] }.
+  /// The guide only answers from this and the listing; it never guesses.
+  guide Json?
+
   createdAt DateTime @default(now())
 
   @@index([twinId])
@@ -4016,6 +4021,9 @@ model AudioGuide {
   finishes     Int       @default(0)
   /// What listeners chose: { "tour:3d": 4, "book": 2, ... }
   actions      Json?
+  /// Questions visitors asked inside the 3D and VR tours, newest first (kept to 300):
+  /// [{ q, room, answered, at }]. Shown to the owner so they can fill the gaps.
+  tourQuestions Json?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
