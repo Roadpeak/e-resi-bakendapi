@@ -20,6 +20,7 @@ import type { Response } from 'express';
 import { AuthService } from '../auth/auth.service.js';
 import { resolveAppUrl } from '../common/app-url.js';
 import { paginateMeta } from '../common/dto/pagination.dto.js';
+import { InviteAssistantService } from './invite-assistant.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { SITE_ZONE, subdomainProblem } from '../properties/custom-domain.js';
 import type { AcceptInviteDto, CreateInviteDto, ListInvitesDto, UpdateInviteDto } from './dto/invites.dto.js';
@@ -50,6 +51,7 @@ export class InvitesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auth: AuthService,
+    private readonly assistant: InviteAssistantService,
     config: ConfigService,
   ) {
     this.appUrl = resolveAppUrl(config);
@@ -268,7 +270,24 @@ export class InvitesService {
       agentKind: inv.agentKind,
       referrer: inv.referrer,
       signedUp: !!inv.signedUpAt,
+      // The market waiting for an agent; a used invite shows nothing more.
+      showcase: inv.kind === 'AGENT' && !inv.signedUpAt ? await this.assistant.agentShowcase() : null,
+      /** The address their website would get from the invited name (the name they confirm at signup decides). */
+      siteAddress: inv.kind === 'AGENT' && !inv.signedUpAt ? await this.freeHandle(inv.name).then((h) => (h ? `${h}.${SITE_ZONE}` : null)) : null,
     };
+  }
+
+  /** The agent invite page's guide answers a question; null means the page answers from its own list. */
+  async ask(code: string, question: string, lang: string, history: { q: string; a: string }[]) {
+    const inv = await this.activeByCode(code);
+    if (inv.kind !== 'AGENT' || inv.signedUpAt) return { answer: null };
+    const contact = inv.contactName?.trim();
+    const answer = await this.assistant.ask(code, {
+      name: inv.name, referrer: inv.referrer, agentKind: inv.agentKind,
+      firstName: contact && contact.toLowerCase() !== inv.name.trim().toLowerCase() ? contact.split(' ')[0] : null,
+      showcase: await this.assistant.agentShowcase(),
+    }, question, lang, history);
+    return { answer };
   }
 
   /** "Bora Property Agents" → "bora-property-agents", unique across agent sites and development subdomains. */

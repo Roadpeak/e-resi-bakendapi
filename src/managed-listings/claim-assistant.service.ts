@@ -1,12 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import Anthropic from '@anthropic-ai/sdk';
+import { GuideAi } from '../common/guide-ai.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { LANGUAGES } from '../translate/translate.service.js';
 
-const MODEL = 'claude-opus-5-5';
-/** AI answers one claim link may get per day; past it the page answers from its own list. */
-const PER_LINK_DAY = 40;
 const DAY_MS = 86_400_000;
 
 /** What the claim page shows beyond the listing's name: the facts and what is waiting. */
@@ -37,14 +33,10 @@ type Target = { propertyId: string | null; rentListingId: string | null };
  */
 @Injectable()
 export class ClaimAssistantService {
-  private readonly logger = new Logger(ClaimAssistantService.name);
-  private readonly ai: Anthropic | null;
-  private aiPausedUntil = 0;
-  private used = new Map<string, { day: number; n: number }>();
+  private readonly ai: GuideAi;
 
   constructor(private readonly prisma: PrismaService, config: ConfigService) {
-    const key = config.get<string>('ANTHROPIC_API_KEY');
-    this.ai = key ? new Anthropic({ apiKey: key }) : null;
+    this.ai = new GuideAi(ClaimAssistantService.name, config.get<string>('ANTHROPIC_API_KEY'));
   }
 
   async showcase(m: Target): Promise<ClaimShowcase> {
@@ -98,34 +90,8 @@ export class ClaimAssistantService {
   }
 
   /** An answer in the visitor's language, or null when the page should answer from its own list. */
-  async ask(code: string, facts: AssistantFacts, question: string, lang: string, history: { q: string; a: string }[]): Promise<string | null> {
-    if (!this.ai || Date.now() < this.aiPausedUntil) return null;
-    const today = Math.floor(Date.now() / DAY_MS);
-    const u = this.used.get(code);
-    const n = u && u.day === today ? u.n : 0;
-    if (n >= PER_LINK_DAY) return null;
-    this.used.set(code, { day: today, n: n + 1 });
-    if (this.used.size > 5000) this.used = new Map([...this.used].filter(([, v]) => v.day === today));
-
-    const language = lang === 'en' ? 'English' : (LANGUAGES[lang] ?? 'English');
-    try {
-      const res = await this.ai.messages.create({
-        model: MODEL,
-        max_tokens: 600,
-        system: systemPrompt(facts, language),
-        messages: [
-          ...history.slice(-4).flatMap((h) => [{ role: 'user' as const, content: h.q.slice(0, 600) }, { role: 'assistant' as const, content: h.a.slice(0, 1200) }]),
-          { role: 'user', content: question },
-        ],
-      });
-      const text = res.content.map((b) => (b.type === 'text' ? b.text : '')).join('').trim();
-      return text || null;
-    } catch (e) {
-      // No credit, refused key, overloaded: the written answers cover it for a while.
-      this.aiPausedUntil = Date.now() + 10 * 60_000;
-      this.logger.warn(`Claim guide answer skipped: ${(e as Error).message.slice(0, 160)}`);
-      return null;
-    }
+  ask(code: string, facts: AssistantFacts, question: string, lang: string, history: { q: string; a: string }[]): Promise<string | null> {
+    return this.ai.answer(code, systemPrompt(facts, GuideAi.languageName(lang)), question, history);
   }
 }
 

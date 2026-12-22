@@ -1,7 +1,10 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Res, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { Public } from '../common/decorators/public.decorator.js';
+import { GuideAskDto } from '../common/dto/guide-ask.dto.js';
+import { SupportThrottlerGuard } from '../support/support-throttler.guard.js';
 import { AcceptInviteDto } from './dto/invites.dto.js';
 import { InvitesService } from './invites.service.js';
 
@@ -34,5 +37,15 @@ export class InvitesController {
     @Res({ passthrough: true }) res: Response,
   ) {
     return this.invites.accept(code, dto, res);
+  }
+
+  @Public()
+  @Post(':code/ask')
+  @HttpCode(200)
+  @UseGuards(SupportThrottlerGuard)
+  @Throttle({ default: { limit: 15, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Public: the invite page guide answers a question' })
+  ask(@Param('code') code: string, @Body() dto: GuideAskDto) {
+    return this.invites.ask(code, dto.question, dto.lang ?? 'en', dto.history ?? []);
   }
 }

@@ -1,9 +1,7 @@
 import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsIn, IsOptional, IsString, MaxLength, MinLength, ValidateNested } from 'class-validator';
+import { GuideAskDto } from '../common/dto/guide-ask.dto.js';
 import { SupportThrottlerGuard } from '../support/support-throttler.guard.js';
-import { LANGUAGES } from '../translate/translate.service.js';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import type { Response } from 'express';
@@ -91,16 +89,6 @@ export class ManagedListingsAdminController {
   }
 }
 
-class ClaimTurnDto {
-  @IsString() @MaxLength(600) q!: string;
-  @IsString() @MaxLength(1500) a!: string;
-}
-class ClaimAskDto {
-  @IsString() @MinLength(1) @MaxLength(600) question!: string;
-  @IsOptional() @IsIn(['en', ...Object.keys(LANGUAGES)]) lang?: string;
-  @IsOptional() @IsArray() @ArrayMaxSize(6) @ValidateNested({ each: true }) @Type(() => ClaimTurnDto) history?: ClaimTurnDto[];
-}
-
 @ApiTags('Listing claims')
 @Controller('claims')
 export class ClaimsController {
@@ -136,7 +124,7 @@ export class ClaimsController {
   @UseGuards(SupportThrottlerGuard)
   @Throttle({ default: { limit: 15, ttl: 60_000 } })
   @ApiOperation({ summary: 'Public: the claim page guide answers an owner question' })
-  ask(@Param('code') code: string, @Body() dto: ClaimAskDto) {
+  ask(@Param('code') code: string, @Body() dto: GuideAskDto) {
     return this.service.ask(code, dto.question, dto.lang ?? 'en', dto.history ?? []);
   }
 
