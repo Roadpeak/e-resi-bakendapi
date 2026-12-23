@@ -3034,11 +3034,38 @@ model PartnerInvite {
   signedUpUser   User?     @relation("PartnerInviteSignup", fields: [signedUpUserId], references: [id], onDelete: SetNull)
   signedUpUserId String?   @unique
 
+  /// The invitation and its reminders go out by email automatically (Admin → Emails → Automatic).
+  autoEmails Boolean   @default(false)
+  /// They asked us to stop emailing them about this invite.
+  stoppedAt  DateTime?
+  /// Where the team found them (a directory, their website), for researched invites.
+  source     String?
+  emails     PartnerInviteEmail[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([referrer])
   @@index([kind, status])
+  @@index([createdAt])
+  @@index([email])
+}
+
+/// One automatic email about a partner invite: the invitation, a reminder or a feature tour step.
+model PartnerInviteEmail {
+  id        String        @id @default(cuid())
+  inviteId  String
+  invite    PartnerInvite @relation(fields: [inviteId], references: [id], onDelete: Cascade)
+  /// INTRO | UNFINISHED | REMINDER | TOUR_*
+  kind      String
+  subject   String
+  sentTo    String
+  ok        Boolean
+  /// The email as it went out, without the stop link, for the admin log.
+  html      String?
+  createdAt DateTime      @default(now())
+
+  @@index([inviteId, kind, createdAt])
   @@index([createdAt])
 }
 

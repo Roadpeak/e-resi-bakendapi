@@ -22,7 +22,8 @@ import { resolveAppUrl } from '../common/app-url.js';
 import { paginateMeta } from '../common/dto/pagination.dto.js';
 import { InviteAssistantService } from './invite-assistant.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { SITE_ZONE, subdomainProblem } from '../properties/custom-domain.js';
+import { SITE_ZONE } from '../properties/custom-domain.js';
+import { freeSiteHandle } from './site-handle.js';
 import type { AcceptInviteDto, CreateInviteDto, ListInvitesDto, UpdateInviteDto } from './dto/invites.dto.js';
 
 const CODE_ALPHABET = 'abcdefghijkmnpqrstuvwxyz23456789'; // no 0/o/1/l lookalikes
@@ -63,10 +64,12 @@ export class InvitesService {
     return `${this.appUrl}/invite/${code}`;
   }
 
-  private shape(inv: PartnerInvite & { signedUpUser?: { id: string; firstName: string; lastName: string; email: string; role: string; agentProfile?: { id: string } | null; developerProfile?: { id: string } | null } | null; createdBy?: { firstName: string; lastName: string } | null }) {
-    const { signedUpUser, createdBy, ...rest } = inv;
+  private shape(inv: PartnerInvite & { emails?: { kind: string; createdAt: Date }[]; _count?: { emails: number };  signedUpUser?: { id: string; firstName: string; lastName: string; email: string; role: string; agentProfile?: { id: string } | null; developerProfile?: { id: string } | null } | null; createdBy?: { firstName: string; lastName: string } | null }) {
+    const { signedUpUser, createdBy, emails, _count, ...rest } = inv;
     return {
       ...rest,
+      emailsSent: _count?.emails ?? 0,
+      lastEmail: emails?.[0] ?? null,
       url: this.linkFor(inv.code),
       state: inv.status === PartnerInviteStatus.REVOKED ? 'revoked'
         : inv.signedUpAt ? 'signed_up'
@@ -85,6 +88,8 @@ export class InvitesService {
 
   private readonly include = {
     createdBy: { select: { firstName: true, lastName: true } },
+    emails: { where: { ok: true }, select: { kind: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 1 },
+    _count: { select: { emails: { where: { ok: true } } } },
     signedUpUser: {
       select: {
         id: true, firstName: true, lastName: true, email: true, role: true,
@@ -109,6 +114,15 @@ export class InvitesService {
     if (dto.kind === PartnerInviteKind.AGENT && !dto.agentKind) {
       throw new BadRequestException('Say whether this agent is an agency or an individual');
     }
+    const email = dto.email?.trim().toLowerCase() || null;
+    if (dto.autoEmails && !email) throw new BadRequestException('Automatic emails need an email address');
+    if (email) {
+      if (await this.prisma.user.findUnique({ where: { email }, select: { id: true } })) {
+        throw new ConflictException(`${email} is already on e-resi`);
+      }
+      const dup = await this.prisma.partnerInvite.findFirst({ where: { email, status: PartnerInviteStatus.ACTIVE }, select: { name: true } });
+      if (dup) throw new ConflictException(`${email} already has an invite (${dup.name})`);
+    }
     const code = await this.freshCode();
     const inv = await this.prisma.partnerInvite.create({
       data: {
@@ -116,9 +130,11 @@ export class InvitesService {
         kind: dto.kind,
         name: dto.name.trim(),
         contactName: dto.contactName?.trim() || null,
-        email: dto.email?.trim().toLowerCase() || null,
+        email,
         phone: dto.phone?.trim() || null,
         logoUrl: dto.logoUrl || null,
+        autoEmails: !!dto.autoEmails && !!email,
+        source: dto.source?.trim() || null,
         message: dto.message.trim(),
         agentKind: dto.kind === PartnerInviteKind.AGENT ? dto.agentKind! : null,
         referrer: dto.referrer.trim(),
@@ -139,6 +155,9 @@ export class InvitesService {
         ...(dto.name !== undefined && { name: dto.name.trim() }),
         ...(dto.contactName !== undefined && { contactName: dto.contactName?.trim() || null }),
         ...(dto.email !== undefined && { email: dto.email?.trim().toLowerCase() || null }),
+        // A new address hasn't asked us to stop.
+        ...(dto.email !== undefined && (dto.email?.trim().toLowerCase() || null) !== inv.email && { stoppedAt: null }),
+        ...(dto.autoEmails !== undefined && { autoEmails: dto.autoEmails }),
         ...(dto.phone !== undefined && { phone: dto.phone?.trim() || null }),
         ...(dto.logoUrl !== undefined && { logoUrl: dto.logoUrl || null }),
         ...(dto.message !== undefined && { message: dto.message.trim() }),
@@ -290,20 +309,8 @@ export class InvitesService {
     return { answer };
   }
 
-  /** "Bora Property Agents" → "bora-property-agents", unique across agent sites and development subdomains. */
-  private async freeHandle(name: string): Promise<string | null> {
-    const base = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
-    if (base.length < 3) return null;
-    for (let n = 0; n < 50; n++) {
-      const candidate = n === 0 ? base : `${base}-${n + 1}`;
-      if (subdomainProblem(candidate)) continue;
-      const [agent, property] = await Promise.all([
-        this.prisma.agentProfile.findFirst({ where: { siteHandle: candidate }, select: { id: true } }),
-        this.prisma.property.findFirst({ where: { subdomain: candidate }, select: { id: true } }),
-      ]);
-      if (!agent && !property) return candidate;
-    }
-    return null;
+  private freeHandle(name: string) {
+    return freeSiteHandle(this.prisma, name);
   }
 
   /**

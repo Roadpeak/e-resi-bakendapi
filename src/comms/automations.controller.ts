@@ -13,6 +13,7 @@ class SettingsDto {
   @IsOptional() @IsInt() @Min(1) @Max(24) endHour?: number;
   @IsOptional() @IsInt() @Min(1) @Max(60) restDays?: number;
   @IsOptional() @IsBoolean() verifiedOnly?: boolean;
+  @IsOptional() @IsInt() @Min(0) @Max(1000) invitesPerDay?: number;
 }
 class CopyDto {
   @IsOptional() @IsString() @MaxLength(200) subject?: string;
@@ -38,6 +39,7 @@ export class AutomationsController {
   @Get() overview() { return this.auto.overview(); }
   @Patch('settings') settings(@Body() dto: SettingsDto) { return this.auto.saveSettings(dto); }
   @Get('sends/:id') viewSend(@Param('id') id: string) { return this.auto.viewSend(id); }
+  @Get('invite-sends/:id') viewInviteSend(@Param('id') id: string) { return this.auto.viewInviteSend(id); }
   @Get('owner-sends/:id') viewOwnerSend(@Param('id') id: string) { return this.auto.viewOwnerSend(id); }
   @Get('sends') sends(@Query('key') key?: string, @Query('page') page?: string) { return this.auto.sends(key || undefined, Math.max(1, Number(page) || 1)); }
   @Patch(':key') save(@Param('key') key: string, @Body() dto: RuleDto) { return this.auto.saveRule(key, dto); }

@@ -3,6 +3,7 @@ import { AgentKind, AgentSpecialty, PartnerInviteKind, PartnerInviteStatus } fro
 import { Type } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsEmail,
   IsEnum,
   IsIn,
@@ -54,6 +55,14 @@ export class CreateInviteDto {
   @ApiPropertyOptional()
   @IsOptional() @IsString() @MaxLength(2000)
   notes?: string;
+
+  @ApiPropertyOptional({ description: 'Send the invitation and its reminders by email automatically (needs an email)' })
+  @IsOptional() @IsBoolean()
+  autoEmails?: boolean;
+
+  @ApiPropertyOptional({ description: 'Where the team found them' })
+  @IsOptional() @IsString() @MaxLength(300)
+  source?: string;
 }
 
 export class UpdateInviteDto {
@@ -83,6 +92,9 @@ export class UpdateInviteDto {
 
   @IsOptional() @IsString() @MaxLength(2000)
   notes?: string | null;
+
+  @IsOptional() @IsBoolean()
+  autoEmails?: boolean;
 
   @IsOptional() @IsEnum(PartnerInviteStatus)
   status?: PartnerInviteStatus;

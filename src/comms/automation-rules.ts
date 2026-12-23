@@ -8,6 +8,7 @@
 import { Prisma, UserRole } from '@prisma/client';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { TourKind } from '../managed-listings/claim-tour.js';
+import type { InviteMailKind } from '../invites/invite-tour.js';
 
 export interface Ctx { prisma: PrismaService; app: string; now: Date }
 export interface Who {
@@ -1185,3 +1186,165 @@ export const OWNER_RULES: OwnerRule[] = [
   },
 ];
 export const OWNER_RULE = new Map(OWNER_RULES.map((r) => [r.key, r]));
+
+// ─── People the team invited, who haven't joined yet ─────────────────────────
+
+export interface InviteRule {
+  key: string; kind: InviteMailKind;
+  /** Which invites this version is for: agents (agencies and individuals) or developers. */
+  invites: ('AGENT' | 'DEVELOPER')[];
+  name: string; when: string; variables: { name: string; about: string }[]; defaults: Copy;
+}
+const INVITE_VARS = [
+  V('name', 'who was invited: the agency, agent or developer'), V('firstName', 'the contact’s first name, or the name'),
+  V('referrer', 'the team member who invited them'), V('site', 'the website address reserved from their name (agents)'),
+  V('market', 'one sentence of live numbers: what is on e-resi right now'),
+  V('developments', 'developments for sale on e-resi'), V('rentals', 'rentals on e-resi'),
+  V('opportunities', 'developers’ sales opportunities open to agents'), V('views', 'page views across e-resi in the last 30 days'),
+  V('chats', 'conversations with the e-resi Advisor in the last 30 days'), V('agents', 'verified agents on e-resi'),
+];
+const TOUR_WHEN = 'Starts 3 days after the invitation, one feature per email, days apart, until they join.';
+export const INVITE_RULES: InviteRule[] = [
+  {
+    key: 'invite-intro-agent', kind: 'INTRO', invites: ['AGENT'], name: 'Invitation (agents)',
+    when: 'Sent once, soon after an invite with automatic emails is created.',
+    variables: INVITE_VARS,
+    defaults: {
+      subject: '{{firstName}}, we’ve reserved a free website for {{name}}', preheader: '', heading: 'Your invitation to e-resi',
+      body: '{{referrer}} from the e-resi team has invited {{name}} to join e-resi, the Kenyan property platform built to help agents sell and let faster.\n\nWe’ve reserved {{site}} for you: a website of your own with every home you sell or let, your logo and your number on every listing. It’s free, and there are no commissions to e-resi.\n\n{{market}}\n\nOn e-resi you can sell developers’ units on commission, with every buyer you register protected for you, and get every enquiry, chat and viewing request in one inbox. Because you were invited, you’re verified the moment you sign up: no documents, no waiting.',
+      ctaLabel: 'Accept my invitation', cooldownDays: 365, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'invite-intro-developer', kind: 'INTRO', invites: ['DEVELOPER'], name: 'Invitation (developers)',
+    when: 'Sent once, soon after an invite with automatic emails is created.',
+    variables: INVITE_VARS,
+    defaults: {
+      subject: '{{firstName}}, an invitation for {{name}} to sell on e-resi', preheader: '', heading: 'Your invitation to e-resi',
+      body: '{{referrer}} from the e-resi team has invited {{name}} to e-resi, the Kenyan platform built to help developers sell homes, especially off-plan.\n\nEvery development gets its own website with prices, floor plans and available units, and verified agents can sell it for you on a commission you set, paid only when a sale is confirmed.\n\n{{market}}\n\nIt’s free to start, and because you were invited you’re verified the moment you sign up.',
+      ctaLabel: 'Accept my invitation', cooldownDays: 365, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'invite-unfinished-agent', kind: 'UNFINISHED', invites: ['AGENT'], name: 'Nearly there (agents)',
+    when: 'They opened their invitation over a day ago but didn’t sign up. Sent once.',
+    variables: INVITE_VARS,
+    defaults: {
+      subject: '{{site}} is still waiting for you', preheader: '', heading: 'You were nearly there',
+      body: 'You opened your e-resi invitation but didn’t finish signing up. Your details are already filled in, so it takes about a minute.\n\nWe’re still holding {{site}} for {{name}}. Once you sign up it goes live with your listings, and buyers can reach you straight from it.\n\nIf something stopped you, contact us on e-resi.com and we’ll help.',
+      ctaLabel: 'Finish signing up', cooldownDays: 30, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'invite-unfinished-developer', kind: 'UNFINISHED', invites: ['DEVELOPER'], name: 'Nearly there (developers)',
+    when: 'They opened their invitation over a day ago but didn’t sign up. Sent once.',
+    variables: INVITE_VARS,
+    defaults: {
+      subject: 'You were nearly there, {{firstName}}', preheader: '', heading: 'Finish joining e-resi',
+      body: 'You opened your e-resi invitation but didn’t finish signing up. Your details are already filled in, so it takes about a minute.\n\nOnce you’re in, add a development and it gets its own website, ready to share with buyers and with agents who can sell it for you.\n\nIf something stopped you, contact us on e-resi.com and we’ll help.',
+      ctaLabel: 'Finish signing up', cooldownDays: 30, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'invite-reminder-agent', kind: 'REMINDER', invites: ['AGENT'], name: 'What you’re missing (agents)',
+    when: 'A week after the invitation, then every few weeks, with live numbers, until they join.',
+    variables: INVITE_VARS,
+    defaults: {
+      subject: 'What {{name}} is missing on e-resi this month', preheader: '', heading: 'Buyers are looking. Are you there?',
+      body: '{{market}}\n\nAgents on e-resi get those buyers’ enquiries straight to their inbox, earn commission selling developers’ units, and share listings that tell them who opened what. Without an account, {{name}} isn’t part of it.\n\nYour invitation still stands: free, no commissions to e-resi, verified from day one, and {{site}} is still reserved for you.',
+      ctaLabel: 'Join e-resi free', cooldownDays: 14, maxPerPerson: 3,
+    },
+  },
+  {
+    key: 'invite-reminder-developer', kind: 'REMINDER', invites: ['DEVELOPER'], name: 'What you’re missing (developers)',
+    when: 'A week after the invitation, then every few weeks, with live numbers, until they join.',
+    variables: INVITE_VARS,
+    defaults: {
+      subject: 'Buyers and agents on e-resi this month', preheader: '', heading: 'Your buyers are already here',
+      body: '{{market}}\n\nDevelopers on e-resi put each project in front of them with its own website, let verified agents sell it on commission, and see every enquiry and viewing request in one place. {{name}} isn’t on it yet.\n\nYour invitation still stands, and it’s free to start.',
+      ctaLabel: 'Join e-resi free', cooldownDays: 14, maxPerPerson: 3,
+    },
+  },
+  {
+    key: 'invite-tour-agent-site', kind: 'TOUR_AGENT_SITE', invites: ['AGENT'], name: 'Tour: your own website',
+    when: TOUR_WHEN, variables: INVITE_VARS,
+    defaults: {
+      subject: 'A website for {{name}}, ready to switch on', preheader: '', heading: 'Your own website, free',
+      body: 'Every agent and agency on e-resi gets a website of their own, {{site}}, with every home they sell or let, their logo and colours, and their reels.\n\nPick a ready-made design, change the words, and share it on WhatsApp and social media. No web designer and no hosting bill. Each listing also gets a page with your contact on it.',
+      ctaLabel: 'Claim my website', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'invite-tour-earn', kind: 'TOUR_EARN', invites: ['AGENT'], name: 'Tour: earn on developments',
+    when: TOUR_WHEN, variables: INVITE_VARS,
+    defaults: {
+      subject: 'Earn commission on developments you don’t list', preheader: '', heading: 'Sell for developers, get paid per sale',
+      body: 'Developers on e-resi post sales opportunities with a set commission for every unit an agent sells. Join one, register your buyer before the first viewing, and that buyer is protected for you, so nobody argues over who brought whom.\n\nSome developers also pay for each verified buyer enquiry you send through your link. Earnings collect in your wallet and are paid to M-Pesa or your bank.',
+      ctaLabel: 'See the opportunities', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'invite-tour-website', kind: 'TOUR_WEBSITE', invites: ['DEVELOPER'], name: 'Tour: a website per development',
+    when: TOUR_WHEN, variables: INVITE_VARS,
+    defaults: {
+      subject: 'A full website for every development, free', preheader: '', heading: 'Every project gets its own website',
+      body: 'Add a development on e-resi and it gets a full website: photos, floor plans, prices, available units, a map, and a button for buyers to book a viewing.\n\nChoose a design, change the colours and words, and give it an address of its own. No web designer, no hosting bill, and it updates the moment you change a price or mark a unit sold.',
+      ctaLabel: 'Join e-resi free', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'invite-tour-agents', kind: 'TOUR_AGENTS', invites: ['DEVELOPER'], name: 'Tour: agents sell on commission',
+    when: TOUR_WHEN, variables: INVITE_VARS,
+    defaults: {
+      subject: 'A sales team you pay only when they sell', preheader: '', heading: 'Let agents sell your units',
+      body: 'Set a commission once. Verified agents on e-resi see your development, register their buyers and bring them to viewings.\n\nEvery buyer is registered before the first viewing, so there are no disputes over who brought whom. You confirm each sale, and commission is only owed then.',
+      ctaLabel: 'Join e-resi free', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'invite-tour-leads', kind: 'TOUR_LEADS', invites: ['AGENT', 'DEVELOPER'], name: 'Tour: every enquiry in one place',
+    when: TOUR_WHEN, variables: INVITE_VARS,
+    defaults: {
+      subject: 'Every enquiry, chat and viewing in one inbox', preheader: '', heading: 'Know everyone who’s interested',
+      body: 'On e-resi, visitors leave their number to see yours, so you always know who was interested. Enquiries, chats and viewing requests land in one inbox, and links you share show you who opened them.\n\nYou get a weekly summary of views and leads, so you know which homes are working and who to call back first.',
+      ctaLabel: 'Join e-resi free', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'invite-tour-partners', kind: 'TOUR_PARTNERS', invites: ['DEVELOPER'], name: 'Tour: shown on other property sites',
+    when: TOUR_WHEN, variables: INVITE_VARS,
+    defaults: {
+      subject: 'One listing, shown on many property sites', preheader: '', heading: 'List once, appear everywhere',
+      body: 'Property sites partnered with e-resi can show your developments with their photos, prices and available units, taken straight from your listing.\n\nChange a price or mark a unit sold and it updates everywhere. Enquiries from those sites come back to your e-resi inbox.',
+      ctaLabel: 'Join e-resi free', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'invite-tour-results', kind: 'TOUR_RESULTS', invites: ['DEVELOPER'], name: 'Tour: pay only for real buyers',
+    when: TOUR_WHEN, variables: INVITE_VARS,
+    defaults: {
+      subject: 'Advertising where you pay only for real buyers', preheader: '', heading: 'Pay for buyers, not for clicks',
+      body: 'Set a budget and a price per lead. Partner sites and agents send you buyers, and you pay only for enquiries that pass our checks.\n\nDuplicates, fake numbers and people who already contacted you cost nothing, and when the budget is used the campaign stops on its own.',
+      ctaLabel: 'Join e-resi free', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'invite-tour-team', kind: 'TOUR_TEAM', invites: ['AGENT', 'DEVELOPER'], name: 'Tour: your whole team',
+    when: TOUR_WHEN + ' Agencies and developers only.', variables: INVITE_VARS,
+    defaults: {
+      subject: 'Bring your whole team onto e-resi', preheader: '', heading: 'One account, your whole team',
+      body: 'Give each person on your team their own login and choose exactly which pages they can open: listings, leads, viewings or payments.\n\nEveryone works from the same enquiries and the same listings, and you can see who replied to whom.',
+      ctaLabel: 'Join e-resi free', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+  {
+    key: 'invite-tour-reels', kind: 'TOUR_REELS', invites: ['AGENT', 'DEVELOPER'], name: 'Tour: reels that link to listings',
+    when: TOUR_WHEN, variables: INVITE_VARS,
+    defaults: {
+      subject: 'Short videos that send buyers straight to your listing', preheader: '', heading: 'Reels that sell',
+      body: 'Post short property videos on e-resi. Each reel links straight to the home it shows, so a buyer who likes what they see can enquire in one tap.\n\nReels show in the e-resi feed and on your own website, and you see who liked and asked about each one.',
+      ctaLabel: 'Join e-resi free', cooldownDays: 4, maxPerPerson: 1,
+    },
+  },
+];
+export const INVITE_RULE = new Map(INVITE_RULES.map((r) => [r.key, r]));

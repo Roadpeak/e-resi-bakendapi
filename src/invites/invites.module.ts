@@ -4,11 +4,11 @@ import { AuthModule } from '../auth/auth.module.js';
 import { InvitesAdminController } from './invites-admin.controller.js';
 import { InvitesController } from './invites.controller.js';
 import { InvitesService } from './invites.service.js';
-import { InviteAssistantService } from './invite-assistant.service.js';
+import { InviteMailModule } from './invite-mail.module.js';
 
 @Module({
-  imports: [AuthModule, AdminModule],
+  imports: [AuthModule, AdminModule, InviteMailModule],
   controllers: [InvitesController, InvitesAdminController],
-  providers: [InvitesService, InviteAssistantService],
+  providers: [InvitesService],
 })
 export class InvitesModule {}

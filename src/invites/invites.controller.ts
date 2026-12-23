@@ -7,11 +7,12 @@ import { GuideAskDto } from '../common/dto/guide-ask.dto.js';
 import { SupportThrottlerGuard } from '../support/support-throttler.guard.js';
 import { AcceptInviteDto } from './dto/invites.dto.js';
 import { InvitesService } from './invites.service.js';
+import { InviteMailService } from './invite-mail.service.js';
 
 @ApiTags('Partner invites')
 @Controller('invites')
 export class InvitesController {
-  constructor(private readonly invites: InvitesService) {}
+  constructor(private readonly invites: InvitesService, private readonly mail: InviteMailService) {}
 
   @Public()
   @Get(':code/preview')
@@ -37,6 +38,15 @@ export class InvitesController {
     @Res({ passthrough: true }) res: Response,
   ) {
     return this.invites.accept(code, dto, res);
+  }
+
+  @Public()
+  @Post(':code/stop')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Public: stop the invitation emails to this address (the link at the bottom of each one)' })
+  stop(@Param('code') code: string) {
+    return this.mail.stop(code);
   }
 
   @Public()
