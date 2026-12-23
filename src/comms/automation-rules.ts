@@ -1197,7 +1197,7 @@ export interface InviteRule {
 }
 const INVITE_VARS = [
   V('name', 'who was invited: the agency, agent or developer'), V('firstName', 'the contact’s first name, or the name'),
-  V('referrer', 'the team member who invited them'), V('site', 'the website address reserved from their name (agents)'),
+  V('invitedBy', '“The e-resi team”, or “David from the e-resi team” when a person invited them'), V('referrer', 'the team member who invited them'), V('site', 'the website address reserved from their name (agents)'),
   V('market', 'one sentence of live numbers: what is on e-resi right now'),
   V('developments', 'developments for sale on e-resi'), V('rentals', 'rentals on e-resi'),
   V('opportunities', 'developers’ sales opportunities open to agents'), V('views', 'page views across e-resi in the last 30 days'),
@@ -1211,7 +1211,7 @@ export const INVITE_RULES: InviteRule[] = [
     variables: INVITE_VARS,
     defaults: {
       subject: '{{firstName}}, we’ve reserved a free website for {{name}}', preheader: '', heading: 'Your invitation to e-resi',
-      body: '{{referrer}} from the e-resi team has invited {{name}} to join e-resi, the Kenyan property platform built to help agents sell and let faster.\n\nWe’ve reserved {{site}} for you: a website of your own with every home you sell or let, your logo and your number on every listing. It’s free, and there are no commissions to e-resi.\n\n{{market}}\n\nOn e-resi you can sell developers’ units on commission, with every buyer you register protected for you, and get every enquiry, chat and viewing request in one inbox. Because you were invited, you’re verified the moment you sign up: no documents, no waiting.',
+      body: '{{invitedBy}} has invited {{name}} to join e-resi, the Kenyan property platform built to help agents sell and let faster.\n\nWe’ve reserved {{site}} for you: a website of your own with every home you sell or let, your logo and your number on every listing. It’s free, and there are no commissions to e-resi.\n\n{{market}}\n\nOn e-resi you can sell developers’ units on commission, with every buyer you register protected for you, and get every enquiry, chat and viewing request in one inbox. Because you were invited, you’re verified the moment you sign up: no documents, no waiting.',
       ctaLabel: 'Accept my invitation', cooldownDays: 365, maxPerPerson: 1,
     },
   },
@@ -1221,7 +1221,7 @@ export const INVITE_RULES: InviteRule[] = [
     variables: INVITE_VARS,
     defaults: {
       subject: '{{firstName}}, an invitation for {{name}} to sell on e-resi', preheader: '', heading: 'Your invitation to e-resi',
-      body: '{{referrer}} from the e-resi team has invited {{name}} to e-resi, the Kenyan platform built to help developers sell homes, especially off-plan.\n\nEvery development gets its own website with prices, floor plans and available units, and verified agents can sell it for you on a commission you set, paid only when a sale is confirmed.\n\n{{market}}\n\nIt’s free to start, and because you were invited you’re verified the moment you sign up.',
+      body: '{{invitedBy}} has invited {{name}} to e-resi, the Kenyan platform built to help developers sell homes, especially off-plan.\n\nEvery development gets its own website with prices, floor plans and available units, and verified agents can sell it for you on a commission you set, paid only when a sale is confirmed.\n\n{{market}}\n\nIt’s free to start, and because you were invited you’re verified the moment you sign up.',
       ctaLabel: 'Accept my invitation', cooldownDays: 365, maxPerPerson: 1,
     },
   },

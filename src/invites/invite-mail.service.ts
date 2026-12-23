@@ -163,8 +163,10 @@ export class InviteMailService {
       lines.push(`${n(s.verifiedAgents)} verified agents on e-resi are ready to sell for developers${live ? `, alongside ${live} already live` : ''}.`);
     }
     if (s.marketViews >= 100) lines.push(`In the last 30 days, buyers and tenants opened pages on e-resi ${n(s.marketViews)} times${s.advisorChats >= 10 ? ` and asked the e-resi Advisor for homes ${n(s.advisorChats)} times` : ''}.`);
+    const team = /e-?resi/i.test(r.referrer);
     return {
       name: r.name,
+      invitedBy: team ? 'The e-resi team' : `${r.referrer} from the e-resi team`,
       firstName: contact && contact.toLowerCase() !== r.name.toLowerCase() ? contact.split(/\s+/)[0] : r.name,
       referrer: r.referrer,
       site: handle ? `${handle}.${SITE_ZONE}` : 'your own e-resi website',
@@ -176,6 +178,8 @@ export class InviteMailService {
   }
 
   private fill(text: string, vars: Record<string, unknown>) {
+    // Copy written as "{{referrer}} from the e-resi team" reads badly when the team itself invited them.
+    if (/e-?resi/i.test(String(vars.referrer ?? ''))) text = text.replace(/\{\{\s*referrer\s*\}\} from the e-resi team/gi, 'The e-resi team');
     return text.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k: string) => (typeof vars[k] === 'string' ? (vars[k] as string) : m));
   }
 

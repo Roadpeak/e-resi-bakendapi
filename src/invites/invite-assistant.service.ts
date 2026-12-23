@@ -76,7 +76,7 @@ export class InviteAssistantService {
 function agentPrompt(f: AgentFacts, language: string) {
   const s = f.showcase;
   const facts = [
-    `Invited: ${f.name}${f.agentKind === 'COMPANY' ? ' (an agency)' : f.agentKind === 'INDIVIDUAL' ? ' (an individual agent)' : ''}${f.firstName ? `; the person reading is ${f.firstName}` : ''}. Invited personally by ${f.referrer} from the e-resi team.`,
+    `Invited: ${f.name}${f.agentKind === 'COMPANY' ? ' (an agency)' : f.agentKind === 'INDIVIDUAL' ? ' (an individual agent)' : ''}${f.firstName ? `; the person reading is ${f.firstName}` : ''}. Invited personally by ${/e-?resi/i.test(f.referrer) ? 'the e-resi team' : `${f.referrer} from the e-resi team`}.`,
     `On e-resi now: ${s.liveDevelopments} developments for sale and ${s.liveRentals} rentals live; ${s.openOpportunities} sales opportunities from ${s.developersOffering} developers open to agents; ${s.verifiedAgents} verified agents.`,
     `Last 30 days: ${s.marketViews} page views across e-resi and ${s.advisorChats} conversations with the AI Advisor from people looking for homes.`,
     s.developments.length ? `Developments they could sell: ${s.developments.map((d) => `${d.name}${d.place ? ` in ${d.place}` : ''}`).join('; ')}.` : '',
