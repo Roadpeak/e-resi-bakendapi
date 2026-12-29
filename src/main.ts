@@ -26,7 +26,11 @@ async function bootstrap() {
   // Security
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
   // Writing a reel sends a few small stills of the video: allow more than the default 100 KB here only.
-  app.use('/api/reels/me/suggest', express.json({ limit: '2mb' }));
+  // Wrapped on purpose: Nest skips its own JSON parser for the whole app when it
+  // finds a middleware named jsonParser already registered, which emptied every
+  // request body (logins included).
+  const bigJson = express.json({ limit: '2mb' });
+  app.use('/api/reels/me/suggest', (req: express.Request, res: express.Response, next: express.NextFunction) => bigJson(req, res, next));
   app.use(cookieParser());
 
   // Local uploads (sandbox storage fallback when Cloudinary is not configured).
