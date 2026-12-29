@@ -164,6 +164,9 @@ async function areasOf(ctx: Ctx, userId: string) {
   const tally = new Map<string, number>();
   const add = (a?: string | null, w = 1) => { if (a) tally.set(a, (tally.get(a) ?? 0) + w); };
   saved.forEach((s) => add(s.property.neighborhood, 3));
+  // Areas of reels they asked the advisor about.
+  const asked = await ctx.prisma.interestSignal.findMany({ where: { userId, createdAt: { gte: ago(ctx, 90) } }, select: { neighborhood: true }, take: 50 });
+  asked.forEach((a) => add(a.neighborhood, 3));
   viewed.forEach((v) => add(v.property?.neighborhood ?? v.rentListing?.neighborhood));
   return [...tally.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k).slice(0, 3);
 }
@@ -861,6 +864,58 @@ export const RULES: Rule[] = [
           kind: ROLE_WORD[who.role] ?? 'homes',
         },
         cta: browse(ctx, who), summary: `${plural(homes.length, word[0], word[1])}${topArea ? `, ${inTop} in ${clean(topArea)}` : ''}`,
+      };
+    },
+  },
+  {
+    key: 'seeker-reel-asked', name: 'More like the reel you asked about', group: 'SEEKER', priority: 10.5, roles: SEEKERS,
+    when: 'They asked the advisor about a reel 1 to 21 days ago. Shows homes in the same area and of the same kind (sale or rent), the features they asked about first.',
+    variables: [V('reelHome', 'the home in the reel, or “homes in Kilimani”'), V('area', 'the reel’s area'), V('askedLine', 'what they asked about, when it was a feature'), V('homes', 'up to 3 matching homes with links'), V('kind', '“homes for sale” or “homes to rent”')],
+    defaults: {
+      subject: '{{firstName}}, more like {{reelHome}}',
+      preheader: 'Homes picked from the reel you asked about.',
+      heading: 'Picked from the reel you asked about',
+      body: 'Hi {{firstName}},\n\nYou asked about **{{reelHome}}** while watching a reel{{askedLine}}. Here are a few {{kind}} in {{area}} you might like too:\n\n{{homes}}\n\nTake a tour, save the ones you like, or ask the advisor anything about them.',
+      ctaLabel: 'See them on e-resi', cooldownDays: 14, maxPerPerson: 4,
+    },
+    sample: { vars: { reelHome: 'Cheval Riverside', area: 'Riverside', askedLine: ', and whether it has a pool', homes: '- [Riverside Gardens](https://e-resi.com) · Riverside · from KES 14M\n- [The Cove](https://e-resi.com) · Westlands · from KES 12M', kind: 'homes for sale' }, cta: '/properties', summary: 'Asked about Cheval Riverside; 2 homes in Riverside' },
+    async candidates(ctx) {
+      const rows = await ctx.prisma.interestSignal.findMany({
+        where: { userId: { not: null }, createdAt: { lt: ago(ctx, 1), gte: ago(ctx, 21) } }, distinct: ['userId'], select: { userId: true }, take: LIMIT,
+      });
+      return ids(ctx, { ...people(SEEKERS, false), id: { in: rows.map((r) => r.userId!) } });
+    },
+    async facts(ctx, who) {
+      const sig = await ctx.prisma.interestSignal.findFirst({
+        where: { userId: who.id, createdAt: { lt: ago(ctx, 1), gte: ago(ctx, 21) } }, orderBy: { createdAt: 'desc' },
+        select: { neighborhood: true, city: true, deal: true, propertyId: true, rentListingId: true, tags: true, reel: { select: { title: true } } },
+      });
+      if (!sig) return null;
+      const area = sig.neighborhood ?? sig.city;
+      if (!area) return null;
+      const rent = sig.deal === 'RENT';
+      const where = { neighborhood: { contains: area, mode: 'insensitive' as const } };
+      const linked = sig.propertyId
+        ? (await ctx.prisma.property.findUnique({ where: { id: sig.propertyId }, select: { name: true } }))?.name
+        : sig.rentListingId ? (await ctx.prisma.rentListing.findUnique({ where: { id: sig.rentListingId }, select: { name: true } }))?.name : null;
+      const wanted = new RegExp(sig.tags.map((t) => ({ view: 'view', dsq: 'dsq|servant', ensuite: 'en-?suite', backup: 'backup|generator' } as Record<string, string>)[t] ?? t).join('|') || '^$', 'i');
+      const homes = rent
+        ? (await ctx.prisma.rentListing.findMany({
+          where: { ...where, status: { in: [...LIVE_RENT] }, ...(sig.rentListingId && { id: { not: sig.rentListingId } }) }, take: 30, orderBy: { updatedAt: 'desc' },
+          select: { name: true, slug: true, neighborhood: true, priceFrom: true, currency: true, features: true },
+        })).map((r) => ({ name: clean(r.name), url: `${ctx.app}/rent/${r.slug}`, line: [r.neighborhood, r.priceFrom ? `${r.currency} ${r.priceFrom.toLocaleString('en-US')} a month` : null].filter(Boolean).join(' · '), fit: r.features.some((f) => wanted.test(f)) }))
+        : (await ctx.prisma.property.findMany({
+          where: { ...where, status: { in: [...LIVE_SALE] }, ...(sig.propertyId && { id: { not: sig.propertyId } }) }, take: 30, orderBy: { updatedAt: 'desc' },
+          select: { name: true, slug: true, neighborhood: true, priceFrom: true, currency: true, features: true },
+        })).map((p) => ({ name: clean(p.name), url: `${ctx.app}/${p.slug}`, line: [p.neighborhood, p.priceFrom ? `from ${p.currency} ${p.priceFrom >= 1e6 ? `${Number((p.priceFrom / 1e6).toFixed(1))}M` : p.priceFrom.toLocaleString('en-US')}` : null].filter(Boolean).join(' · '), fit: p.features.some((f) => wanted.test(f)) }));
+      if (!homes.length) return null;
+      homes.sort((a, b) => Number(b.fit) - Number(a.fit));
+      const reelHome = clean(linked ?? sig.reel?.title ?? `homes in ${area}`);
+      const asked = sig.tags.slice(0, 2).map((t) => ({ pool: 'a pool', gym: 'a gym', view: 'the view', parking: 'parking', security: 'security', furnished: 'furnishing', garden: 'a garden', balcony: 'a balcony', dsq: 'a DSQ', ensuite: 'en-suite rooms' } as Record<string, string>)[t] ?? t);
+      const list = homes.slice(0, 3).map((h) => `- [${h.name}](${h.url})${h.line ? ` · ${clean(h.line)}` : ''}`).join('\n');
+      return {
+        vars: { reelHome, area: clean(area), askedLine: asked.length ? `, and about ${asked.join(' and ')}` : '', homes: list, kind: rent ? 'homes to rent' : 'homes for sale' },
+        cta: `${ctx.app}${rent ? '/rent' : '/properties'}`, summary: `Asked about ${reelHome}; ${homes.length > 3 ? 3 : homes.length} in ${clean(area)}`,
       };
     },
   },

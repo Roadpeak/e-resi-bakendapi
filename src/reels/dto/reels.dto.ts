@@ -1,11 +1,13 @@
 import { ApiPropertyOptional, ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsNumber, IsOptional, IsString, IsUrl, Max, MaxLength, Min } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsIn, IsInt, IsNumber, IsOptional, IsString, IsUrl, Matches, Max, MaxLength, Min } from 'class-validator';
 
 export class CreateReelDto {
   @ApiProperty() @IsUrl() videoUrl: string;
   @ApiPropertyOptional() @IsOptional() @IsUrl() thumbnailUrl?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(90) title?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(600) caption?: string;
+  @ApiPropertyOptional({ description: 'Without the #' }) @IsOptional() @IsArray() @ArrayMaxSize(10) @IsString({ each: true }) @MaxLength(40, { each: true }) hashtags?: string[];
   @ApiPropertyOptional() @IsOptional() @IsNumber() @Min(0) @Max(3600) durationSec?: number;
   @ApiPropertyOptional({ description: 'Where the 45-second reel starts in the uploaded video, in seconds' }) @IsOptional() @IsNumber() @Min(0) @Max(3600) trimStartSec?: number;
   @ApiPropertyOptional({ description: 'A property for sale the owner can market' }) @IsOptional() @IsString() propertyId?: string;
@@ -15,7 +17,9 @@ export class CreateReelDto {
 }
 
 export class UpdateReelDto {
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(90) title?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(600) caption?: string;
+  @ApiPropertyOptional() @IsOptional() @IsArray() @ArrayMaxSize(10) @IsString({ each: true }) @MaxLength(40, { each: true }) hashtags?: string[];
   /** '' unlinks. */
   @ApiPropertyOptional() @IsOptional() @IsString() propertyId?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() rentListingId?: string;
@@ -70,4 +74,15 @@ export class AdminReelsQueryDto {
 export class AdminReelStatusDto {
   @ApiProperty({ enum: ['PUBLISHED', 'REMOVED'] }) @IsIn(['PUBLISHED', 'REMOVED']) status: 'PUBLISHED' | 'REMOVED';
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(300) reason?: string;
+}
+
+/** Help writing a reel before it is posted. Frames are small JPEG stills taken in the browser. */
+export class SuggestReelDto {
+  @ApiPropertyOptional() @IsOptional() @IsString() propertyId?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() rentListingId?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(80) area?: string;
+  @ApiPropertyOptional({ description: 'What they have written so far' }) @IsOptional() @IsString() @MaxLength(600) draft?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(90) title?: string;
+  @ApiPropertyOptional({ description: 'Up to 4 data:image/jpeg;base64 stills' })
+  @IsOptional() @IsArray() @ArrayMaxSize(4) @IsString({ each: true }) @MaxLength(400_000, { each: true }) @Matches(/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/, { each: true }) frames?: string[];
 }

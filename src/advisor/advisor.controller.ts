@@ -16,7 +16,9 @@ class AskDto {
   @IsOptional() @IsString() @MaxLength(40) conversationId?: string;
   @IsOptional() @IsString() @MaxLength(64) secret?: string;
   @IsOptional() @IsString() @MaxLength(200) page?: string;
-  @IsOptional() @IsString() @Matches(/^(home|rental):[A-Za-z0-9_-]{1,160}$/) about?: string;
+  @IsOptional() @IsString() @Matches(/^(home|rental|reel):[A-Za-z0-9_-]{1,160}$/) about?: string;
+  /** The reels visitor id, so what they ask about a reel shapes their feed when signed out. */
+  @IsOptional() @IsString() @MaxLength(64) visitorId?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(4) @Matches(/^(home|rental):[A-Za-z0-9_-]{1,160}$/, { each: true }) compare?: string[];
 }
 class GuideDto { @IsString() @MinLength(200) @MaxLength(200_000) body!: string }

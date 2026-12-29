@@ -58,11 +58,23 @@ export class NotificationsService {
         })).map((p) => [p.id, p.slug]))
       : new Map<string, string>();
 
+    // Reel notifications carry a small preview of the reel, like TikTok's.
+    const reelIds = [...new Set(data.filter((n) => n.resourceType === 'Reel' && n.resourceId).map((n) => n.resourceId!))];
+    const reels = reelIds.length
+      ? new Map((await this.prisma.reel.findMany({
+          where: { id: { in: reelIds } }, select: { id: true, thumbnailUrl: true, title: true, caption: true, viewCount: true, likeCount: true, commentCount: true, status: true },
+        })).map((r) => [r.id, r]))
+      : new Map<string, never>();
+
     return {
-      data: data.map((n) => ({
-        ...n,
-        link: resolveNotificationLink(n, user?.role, n.resourceId ? slugs.get(n.resourceId) : undefined),
-      })),
+      data: data.map((n) => {
+        const r = n.resourceType === 'Reel' && n.resourceId ? reels.get(n.resourceId) : undefined;
+        return {
+          ...n,
+          link: resolveNotificationLink(n, user?.role, n.resourceId ? slugs.get(n.resourceId) : undefined),
+          ...(r && { reel: { id: r.id, thumbnailUrl: r.thumbnailUrl, title: r.title ?? r.caption, views: r.viewCount, likes: r.likeCount, comments: r.commentCount, live: r.status === 'PUBLISHED' } }),
+        };
+      }),
       unreadCount,
       meta: { total, page: pagination.page ?? 1, limit: pagination.limit ?? 20, totalPages: Math.ceil(total / (pagination.limit ?? 20)) },
     };

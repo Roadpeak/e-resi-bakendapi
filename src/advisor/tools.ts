@@ -10,6 +10,7 @@ import { Prisma, type PropertyCategory } from '@prisma/client';
 import { z } from 'zod';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { publicDevelopers } from '../users/public-developers.js';
+import { reelContext } from './reel-context.js';
 import { FACTORS, FACTOR_LABEL, PLACES, bandScore, commuteMinutes, commuteScore, findPlace, findWorkplace, type Factor, type Place } from './places.js';
 
 /** A picture the chat draws from a result: a smart-journey match or an area profile. */
@@ -108,6 +109,7 @@ const RentInput = z.object({
   text: z.string().max(80).optional(), limit: Limit,
 });
 const DetailInput = z.object({ ref: z.string().max(200) });
+const ReelInput = z.object({ reel_id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/) });
 const AgentInput = z.object({
   area: z.string().max(60).optional(),
   focus: z.enum(['buying_apartments', 'renting_apartments', 'buying_houses', 'renting_houses', 'commercial', 'land', 'any']).optional(),
@@ -184,6 +186,12 @@ export const TOOLS: Anthropic.Tool[] = [
     input_schema: { type: 'object', properties: { ref: { type: 'string' } }, required: ['ref'] },
   },
   {
+    name: 'reel_details',
+    description: 'Everything about the reel the visitor is watching: its title, caption, hashtags and place, what the video shows and when, what others asked under it, the listing it links to, listings and neighbourhoods its words name, and who posted it (profile, verification, rating and recent reviews, their other listings). Call it first whenever the visitor is watching a reel.',
+    eager_input_streaming: true,
+    input_schema: { type: 'object', properties: { reel_id: { type: 'string' } }, required: ['reel_id'] },
+  },
+  {
     name: 'search_agents',
     description: 'Find verified agents listed on e-resi, ranked by how many live listings they have, reviews and experience. Returns name, areas served, specialties, years of experience, rating, live listings, and a ref to link their profile.',
     eager_input_streaming: true,
@@ -258,6 +266,7 @@ export const TOOL_LABEL: Record<string, string> = {
   search_homes_for_sale: 'Looking at homes for sale…',
   search_rentals: 'Looking at rentals…',
   listing_details: 'Reading the listing…',
+  reel_details: 'Watching the reel…',
   search_agents: 'Finding agents…',
   search_developers: 'Looking up developers…',
   area_snapshot: 'Checking area prices…',
@@ -284,6 +293,10 @@ export class AdvisorTools {
         case 'search_homes_for_sale': return await this.sale(SaleInput.parse(input));
         case 'search_rentals': return await this.rent(RentInput.parse(input));
         case 'listing_details': return await this.detail(DetailInput.parse(input));
+        case 'reel_details': {
+          const { reel_id } = ReelInput.parse(input);
+          return (await reelContext(this.prisma, this.app, reel_id)) ?? { content: 'That reel is not available any more.', cards: [], error: true };
+        }
         case 'search_agents': return await this.agents(AgentInput.parse(input));
         case 'search_developers': return await this.developers(DeveloperInput.parse(input));
         case 'area_snapshot': return await this.area(AreaInput.parse(input));

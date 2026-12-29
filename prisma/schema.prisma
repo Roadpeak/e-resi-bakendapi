@@ -3089,7 +3089,13 @@ model Reel {
   developer     DeveloperProfile? @relation(fields: [developerId], references: [id], onDelete: Cascade)
   videoUrl      String
   thumbnailUrl  String?
+  /// A short headline, shown above the caption.
+  title         String?
   caption       String?
+  /// Without the #, lower case.
+  hashtags      String[]          @default([])
+  /// What the video shows, in words, from AI looking at its frames. The advisor reads it.
+  aiSummary     String?
   durationSec   Float?
   /// When the browser could not trim the upload, the player starts here and
   /// stops 45 seconds later. Null when the stored file is already the reel.
@@ -3118,9 +3124,10 @@ model Reel {
   createdAt     DateTime          @default(now())
   updatedAt     DateTime          @updatedAt
 
-  likes    ReelLike[]
-  comments ReelComment[]
-  views    ReelView[]
+  likes     ReelLike[]
+  comments  ReelComment[]
+  views     ReelView[]
+  interests InterestSignal[]
 
   @@index([status, createdAt])
   @@index([agentId])
@@ -4055,4 +4062,30 @@ model AudioGuide {
   updatedAt    DateTime  @updatedAt
 
   @@index([unlockedAt])
+}
+
+/// Something a person showed interest in by asking the advisor about a reel.
+/// Feeds the reels ranking and the interest-led emails, alongside likes and watches.
+model InterestSignal {
+  id            String            @id @default(cuid())
+  userId        String?
+  /// Anonymous reels visitor id, for signed-out feeds.
+  visitorId     String?
+  source        String            @default("reel-ask")
+  reelId        String?
+  reel          Reel?             @relation(fields: [reelId], references: [id], onDelete: SetNull)
+  propertyId    String?
+  rentListingId String?
+  ownerId       String?
+  city          String?
+  neighborhood  String?
+  category      PropertyCategory?
+  deal          String?
+  /// Features they asked about (pool, gym…), as reel tags.
+  tags          String[]          @default([])
+  question      String?
+  createdAt     DateTime          @default(now())
+
+  @@index([userId, createdAt])
+  @@index([visitorId, createdAt])
 }

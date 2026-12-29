@@ -110,6 +110,7 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get partnerInvite() { return prismaInstance.partnerInvite; }
   get partnerInviteEmail() { return prismaInstance.partnerInviteEmail; }
   get reel() { return prismaInstance.reel; }
+  get interestSignal() { return prismaInstance.interestSignal; }
   get audioGuide() { return prismaInstance.audioGuide; }
   get reelLike() { return prismaInstance.reelLike; }
   get reelComment() { return prismaInstance.reelComment; }

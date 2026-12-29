@@ -44,6 +44,7 @@ How to answer:
 - Figures change: when you give a tax rate, fee, lender limit or interest rate, add "as of late 2026" or similar and where to confirm it.
 - For anything about what is available, prices in an area, agents or developers, use the tools. Never invent a listing, price, agent, developer or link. Only the tools know what is on e-resi.
 - When someone describes what they want (budget, area, bedrooms, buy or rent), search right away, then show the best few with one line each on why they fit. If nothing matches, say so and suggest the nearest options (another area, a wider budget, off-plan).
+- When the visitor is watching a reel, call reel_details first and keep every answer about that reel: the home it shows, its place, what the video shows, and the agent or developer who posted it (who they are, verification, reviews, their other listings). Go wider (the neighbourhood, similar homes nearby, prices there) only as it relates to the reel, and say how. If the reel links a listing or names one, use listing_details for prices and units rather than guessing from the caption.
 - Ask at most one short question when you truly need it (for example buy or rent, or a budget), and still give something useful in the same reply.
 
 Linking:
@@ -73,6 +74,28 @@ export class AdvisorService {
     this.tools = new AdvisorTools(prisma, resolveAppUrl(config));
     this.basic = new BasicAdvisor(prisma, this.tools);
     this.salt = config.get<string>('JWT_SECRET', 'advisor');
+  }
+
+  /**
+   * Asking about a reel is a strong sign of interest: the place, the kind of
+   * home, sale or rent, the poster, and the features they asked about. The
+   * reels feed and the interest-led emails read these alongside likes and watches.
+   */
+  private async noteInterest(reelId: string, question: string, userId: string | null, visitorId: string | null) {
+    if (!userId && !visitorId) return;
+    const r = await this.prisma.reel.findUnique({
+      where: { id: reelId },
+      select: { id: true, city: true, neighborhood: true, category: true, deal: true, agentId: true, developerId: true, propertyId: true, rentListingId: true },
+    });
+    if (!r) return;
+    const { tagsFrom } = await import('../reels/reel-smarts.js');
+    await this.prisma.interestSignal.create({
+      data: {
+        userId, visitorId: userId ? null : visitorId, reelId: r.id, propertyId: r.propertyId, rentListingId: r.rentListingId,
+        ownerId: r.agentId ?? r.developerId, city: r.city, neighborhood: r.neighborhood, category: r.category, deal: r.deal,
+        tags: tagsFrom([question]), question: question.slice(0, 300),
+      },
+    });
   }
 
   // ─── Guide and budget ─────────────────────────────────────────────────────
@@ -181,7 +204,7 @@ export class AdvisorService {
    * an answer, streams it, then saves the turn. Never throws once streaming
    * has begun; problems become an `error` event.
    */
-  async ask(who: Who, input: { conversationId?: string; secret?: string; message: string; page?: string; about?: string; compare?: string[] }, emit: Emit, signal: AbortSignal) {
+  async ask(who: Who, input: { conversationId?: string; secret?: string; message: string; page?: string; about?: string; visitorId?: string; compare?: string[] }, emit: Emit, signal: AbortSignal) {
     const text = input.message.trim();
     if (!text) throw new BadRequestException('Ask a question');
     const vk = this.visitorKey(who.ip);
@@ -207,8 +230,11 @@ export class AdvisorService {
     const links: Record<string, { title: string; url: string }> = {};
     for (const t of transcript) Object.assign(links, t.links ?? {});
 
+    const reelId = input.about?.startsWith('reel:') ? input.about.slice(5) : null;
+    if (reelId) void this.noteInterest(reelId, text, who.userId ?? null, input.visitorId ?? null).catch(() => undefined);
     const context = [
       input.about && /^(home|rental):[A-Za-z0-9_-]+$/.test(input.about) ? `The visitor is looking at ${input.about}. Use listing_details with that ref if their question is about it.` : null,
+      reelId && /^[A-Za-z0-9_-]+$/.test(reelId) ? `The visitor is watching a reel (reel_id "${reelId}"). Call reel_details with it first and keep your answer tied to that reel.` : null,
       !history.length && who.firstName ? `The visitor is signed in as ${who.firstName}.` : null,
       input.compare?.length ? `Compare these with compare_listings: ${input.compare.slice(0, 4).join(', ')}.` : null,
     ].filter(Boolean).join(' ');
@@ -338,9 +364,15 @@ export class AdvisorService {
     const previous = [...t.transcript].reverse().find((e) => e.role === 'assistant' && e.filters)?.filters;
     const answers = await this.answers();
     const guide = (await this.guide()).body;
+    // Without AI, a reel stands for the listing it shows.
+    let about = t.about;
+    if (about?.startsWith('reel:')) {
+      const r = await this.prisma.reel.findUnique({ where: { id: about.slice(5) }, select: { property: { select: { slug: true } }, rentListing: { select: { slug: true } } } }).catch(() => null);
+      about = r?.property ? `home:${r.property.slug}` : r?.rentListing ? `rental:${r.rentListing.slug}` : undefined;
+    }
     let reply;
     try {
-      reply = await this.basic.reply(t.text, { answers: answers.filter((a) => a.enabled), guide, previous, about: t.about, compare: t.compare });
+      reply = await this.basic.reply(t.text, { answers: answers.filter((a) => a.enabled), guide, previous, about, compare: t.compare });
     } catch (e) {
       this.logger.error(`Basic advisor failed: ${(e as Error).message}`);
       emit({ type: 'error', code: 'failed', message: 'Something went wrong on our side. Please ask again.' });

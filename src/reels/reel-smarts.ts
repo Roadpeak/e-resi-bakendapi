@@ -136,6 +136,7 @@ export function frameAt(videoUrl: string, sec: number) {
 const Vision = z.object({
   tags: z.array(z.string()).max(12),
   moments: z.array(z.object({ tag: z.string(), sec: z.number().min(0).max(600) })).max(12),
+  summary: z.string().max(600).optional(),
 });
 
 /**
@@ -157,7 +158,7 @@ export async function tagWithVision(client: Anthropic | null, videoUrl: string, 
       role: 'user',
       content: [
         ...frames.flatMap((f) => [{ type: 'text' as const, text: `Frame at ${f.s}s:` }, { type: 'image' as const, source: { type: 'url' as const, url: f.url } }]),
-        { type: 'text' as const, text: `These are frames from a short property video in Kenya. Using only these tag keys: ${vocab}, list the tags clearly visible, and for each the second it first appears. Reply with JSON only: {"tags":["pool"],"moments":[{"tag":"pool","sec":12}]}. Leave out anything you are not sure of.` },
+        { type: 'text' as const, text: `These are frames from a short property video in Kenya. Using only these tag keys: ${vocab}, list the tags clearly visible, and for each the second it first appears. Also write "summary": two plain sentences on what the video shows (the rooms, finishes, outside spaces, views, whether it is finished or under construction, furnished or empty), only what is clearly visible. Reply with JSON only: {"tags":["pool"],"moments":[{"tag":"pool","sec":12}],"summary":"..."}. Leave out anything you are not sure of.` },
       ],
     }],
   });
@@ -168,5 +169,93 @@ export async function tagWithVision(client: Anthropic | null, videoUrl: string, 
   return {
     tags: [...new Set(parsed.data.tags.filter(isTag))],
     moments: parsed.data.moments.filter((m) => isTag(m.tag)).sort((a, b) => a.sec - b.sec),
+    summary: parsed.data.summary?.trim() || null,
+  };
+}
+
+// ─── Writing a reel (AI, with a plain fallback) ─────────────────────────────
+
+export interface SuggestInput {
+  listing: (ListingFacts & { features: string[] }) | null;
+  poster: string | null; area: string | null; draft: string | null; title: string | null;
+  frames: string[];
+}
+export interface Suggestion {
+  title: string; caption: string; hashtags: string[]; tags: string[]; summary: string | null; tips: string[]; ai: boolean;
+}
+const Suggested = z.object({
+  title: z.string().max(90), caption: z.string().max(600), hashtags: z.array(z.string().max(40)).max(10),
+  tags: z.array(z.string()).max(12).optional(), summary: z.string().max(600).optional(), tips: z.array(z.string().max(200)).max(4).optional(),
+});
+const hash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** Title, caption and hashtags from the listing alone, for when AI is off. */
+export function plainSuggestion(i: SuggestInput): Suggestion {
+  const l = i.listing;
+  const area = l?.area?.split(',')[0] ?? i.area ?? null;
+  const tags = tagsFrom([i.draft, i.title, ...(l?.features ?? [])]);
+  const lead = l?.units[0]?.name;
+  const title = (l ? `${l.name}${area ? `, ${area}` : ''}` : area ? `New home in ${area}` : 'A home worth seeing').slice(0, 90);
+  const caption = [
+    i.draft?.trim() || null,
+    !i.draft && l ? `${lead ? `${l.units.slice(0, 3).map((u) => u.name).join(', ')}` : l.name}${l.price ? ` ${l.price}` : ''}${area ? ` in ${area}` : ''}.` : null,
+    !i.draft && tags.length ? `${tags.slice(0, 3).map((t) => (isTag(t) ? TAGS[t] : t)).join(', ')}.` : null,
+    !i.draft && l?.offPlan ? `Off-plan${l.completion ? `, ready ${l.completion}` : ''}.` : null,
+    l ? 'Tap the listing to take the tour and book a viewing.' : null,
+  ].filter(Boolean).join(' ');
+  const hashtags = [...new Set([
+    area && hash(area), area && `${hash(area)}homes`, l?.rent ? 'nairobirentals' : 'nairobirealestate', l && hash(l.name),
+    l?.rent ? 'houseforrent' : l?.offPlan ? 'offplan' : 'homeforsale', 'eresi', ...tags.slice(0, 2).map((t) => (t === 'view' ? 'cityview' : t)),
+  ].filter((h): h is string => !!h && h.length >= 2 && h.length <= 40))].slice(0, 8);
+  const tips = [
+    !l ? 'Link the listing this reel shows, so viewers can open it and enquire from the reel.' : null,
+    'Open on the best room or view: the first three seconds decide if people keep watching.',
+  ].filter((t): t is string => !!t);
+  return { title, caption: caption.slice(0, 600), hashtags, tags, summary: null, tips, ai: false };
+}
+
+/**
+ * A title, caption and hashtags for a reel about to be posted, written from
+ * the linked listing, the poster's draft and stills from the video. Falls
+ * back to the plain version when AI is off or fails.
+ */
+export async function suggestReel(client: Anthropic | null, i: SuggestInput): Promise<Suggestion> {
+  const plain = plainSuggestion(i);
+  if (!client) return plain;
+  const l = i.listing;
+  const facts = JSON.stringify({
+    poster: i.poster, area: l?.area ?? i.area, draft_title: i.title, draft_caption: i.draft,
+    listing: l && { name: l.name, deal: l.rent ? 'to rent' : 'for sale', price: l.price, units: l.units.slice(0, 6), off_plan: l.offPlan, completion: l.completion, features: l.features.slice(0, 20) },
+  });
+  const vocab = Object.keys(TAGS).join(', ');
+  const msg = await client.messages.create({
+    model: 'claude-haiku-5-5',
+    max_tokens: 1200,
+    messages: [{
+      role: 'user',
+      content: [
+        ...i.frames.flatMap((f, n) => [{ type: 'text' as const, text: `Still ${n + 1} from the video:` }, { type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/jpeg' as const, data: f.replace(/^data:image\/jpeg;base64,/, '') } }]),
+        { type: 'text' as const, text: `You write short property reels for e-resi, a Kenyan property site. Facts (the only facts you may state): ${facts}
+
+Write:
+- "title": up to 60 characters, plain and specific (the home, the place, one standout). No clickbait, no emojis, no ALL CAPS.
+- "caption": 1 to 3 short sentences, under 220 characters: what it is, where, the price if given, one or two things the video or listing shows. Keep the poster's own words and facts if they wrote a draft. End with a soft next step (tour, viewing). No emojis, no hashtags in the caption.
+- "hashtags": 5 to 8, lower case, letters and digits only, no #: the area, the kind of home, sale or rent, the development name if any, Kenya property tags people search.
+- "tags": features clearly visible in the stills, from: ${vocab}.
+- "summary": two plain sentences on what the stills show.
+- "tips": up to 2 short tips to make this reel do better (filming, opening shot, what to link).
+Never invent a price, size, amenity or availability that is not in the facts or clearly visible. Reply with JSON only.` },
+      ],
+    }],
+  });
+  const text = msg.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('');
+  const parsed = Suggested.safeParse(JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1) || '{}'));
+  if (!parsed.success) return plain;
+  const d = parsed.data;
+  return {
+    title: d.title.trim() || plain.title, caption: d.caption.trim() || plain.caption,
+    hashtags: [...new Set(d.hashtags.map(hash).filter((h) => h.length >= 2))].slice(0, 8),
+    tags: [...new Set([...(d.tags ?? []).filter(isTag), ...plain.tags])],
+    summary: d.summary?.trim() || null, tips: d.tips?.length ? d.tips : plain.tips, ai: true,
   };
 }

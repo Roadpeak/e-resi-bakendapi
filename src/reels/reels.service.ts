@@ -3,7 +3,7 @@ import {
 } from '@nestjs/common';
 import Anthropic from '@anthropic-ai/sdk';
 import { ConfigService } from '@nestjs/config';
-import { answerFor, coach, reasonFor, tagsFrom, tagWithVision, TAGS, type ListingFacts } from './reel-smarts.js';
+import { answerFor, coach, plainSuggestion, reasonFor, suggestReel, tagsFrom, tagWithVision, TAGS, type ListingFacts } from './reel-smarts.js';
 import { createHash } from 'node:crypto';
 import { Prisma, type Invoice, type PropertyCategory } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -12,7 +12,7 @@ import { InvoicesService } from '../billing/invoices.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { ExchangeRateService } from '../admin/exchange-rate.service.js';
 import { areasIn, matches, priceOf } from './reel-filter.js';
-import type { AdminReelLinkDto, CommentDto, CreateReelDto, FeedQueryDto, UpdateReelDto } from './dto/reels.dto.js';
+import type { AdminReelLinkDto, CommentDto, CreateReelDto, FeedQueryDto, SuggestReelDto, UpdateReelDto } from './dto/reels.dto.js';
 
 /**
  * Property reels: short vertical videos by agents and developers, each
@@ -43,6 +43,14 @@ const FILTER_SELECT = {
 } as const;
 
 type ReelRow = Prisma.ReelGetPayload<{ include: typeof OWNER_SELECT }>;
+
+/** View counts that earn the owner a notification. */
+const VIEW_MILESTONES = [10, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000];
+
+/** Hashtags as stored: no #, lower case, letters and digits only, no repeats. */
+function cleanTags(tags?: string[]) {
+  return [...new Set((tags ?? []).map((t) => t.replace(/^#+/, '').toLowerCase().replace(/[^a-z0-9]/g, '')).filter((t) => t.length >= 2 && t.length <= 40))].slice(0, 10);
+}
 
 @Injectable()
 export class ReelsService implements OnModuleInit {
@@ -223,7 +231,9 @@ export class ReelsService implements OnModuleInit {
         ...(o.kind === 'AGENT' ? { agentId: o.id } : o.kind === 'DEVELOPER' ? { developerId: o.id } : {}),
         videoUrl: deliveryUrl(dto.videoUrl, dto.trimStartSec),
         thumbnailUrl: dto.thumbnailUrl ?? posterFor(dto.videoUrl, dto.trimStartSec),
+        title: dto.title?.trim() || null,
         caption: dto.caption?.trim() || null,
+        hashtags: cleanTags(dto.hashtags),
         durationSec: dto.durationSec !== undefined ? Math.min(dto.durationSec, REEL_MAX_SECONDS) : undefined,
         // Files in Spaces cannot be trimmed on delivery, so the player enforces the window.
         trimStartSec: dto.trimStartSec ?? null,
@@ -251,6 +261,8 @@ export class ReelsService implements OnModuleInit {
     if (dto.status && r.status === 'REMOVED') throw new ForbiddenException('This reel was removed by e-resi and cannot be republished');
     const data: Prisma.ReelUpdateInput = {};
     if (dto.caption !== undefined) data.caption = dto.caption.trim() || null;
+    if (dto.title !== undefined) data.title = dto.title.trim() || null;
+    if (dto.hashtags !== undefined) data.hashtags = cleanTags(dto.hashtags);
     if (dto.status) data.status = dto.status;
     if (dto.propertyId !== undefined || dto.rentListingId !== undefined) {
       const link = await this.resolveLink(userId, dto.propertyId || undefined, dto.rentListingId || undefined);
@@ -304,11 +316,11 @@ export class ReelsService implements OnModuleInit {
    * from the video itself when AI is available and hasn't looked yet.
    */
   async retag(id: string, withVision: boolean) {
-    const r = await this.prisma.reel.findUnique({ where: { id }, select: { id: true, caption: true, videoUrl: true, durationSec: true, trimStartSec: true, propertyId: true, rentListingId: true, aiTaggedAt: true, tags: true } });
+    const r = await this.prisma.reel.findUnique({ where: { id }, select: { id: true, title: true, hashtags: true, caption: true, videoUrl: true, durationSec: true, trimStartSec: true, propertyId: true, rentListingId: true, aiTaggedAt: true, tags: true } });
     if (!r) return;
     const facts = await this.listingFacts(r);
-    const base = tagsFrom([r.caption, ...(facts?.features ?? [])]);
-    let seen: { tags: string[]; moments: { tag: string; sec: number }[] } | null = null;
+    const base = tagsFrom([r.title, r.caption, r.hashtags.join(' '), ...(facts?.features ?? [])]);
+    let seen: { tags: string[]; moments: { tag: string; sec: number }[]; summary: string | null } | null = null;
     if (withVision && !r.aiTaggedAt && this.ai && Date.now() > this.aiPausedUntil) {
       try { seen = await tagWithVision(this.ai, deliveryUrl(r.videoUrl), r.durationSec, r.videoUrl.includes('res.cloudinary.com') ? 0 : r.trimStartSec ?? 0); }
       catch (e) {
@@ -320,7 +332,7 @@ export class ReelsService implements OnModuleInit {
       where: { id },
       data: {
         tags: [...new Set([...base, ...(seen?.tags ?? []), ...r.tags.filter((t) => !(t in TAGS))])],
-        ...(seen && { moments: seen.moments as unknown as Prisma.InputJsonValue, aiTaggedAt: new Date() }),
+        ...(seen && { moments: seen.moments as unknown as Prisma.InputJsonValue, aiTaggedAt: new Date(), ...(seen.summary && { aiSummary: seen.summary }) }),
       },
     });
   }
@@ -331,6 +343,24 @@ export class ReelsService implements OnModuleInit {
     let done = 0;
     for (const r of rows) { await this.retag(r.id, true).catch(() => undefined); done += 1; }
     return { tagged: done, ai: !!this.ai && Date.now() > this.aiPausedUntil };
+  }
+
+  /** A title, caption and hashtags for a reel about to be posted, from its listing and stills. */
+  async suggest(userId: string, dto: SuggestReelDto) {
+    const o = await this.ownerOf(userId);
+    const link = await this.resolveLink(userId, dto.propertyId, dto.rentListingId);
+    const listing = link ? await this.listingFacts({ propertyId: link.deal === 'SALE' ? link.id : null, rentListingId: link.deal === 'RENT' ? link.id : null }) : null;
+    const poster = o.kind === 'AGENT'
+      ? (await this.prisma.agentProfile.findUnique({ where: { id: o.id }, select: { displayName: true } }))?.displayName ?? null
+      : o.kind === 'DEVELOPER' ? (await this.prisma.developerProfile.findUnique({ where: { id: o.id }, select: { companyName: true } }))?.companyName ?? null : null;
+    const input = { listing, poster, area: dto.area?.trim() || null, draft: dto.draft?.trim() || null, title: dto.title?.trim() || null, frames: dto.frames ?? [] };
+    if (!this.ai || Date.now() < this.aiPausedUntil) return plainSuggestion(input);
+    try { return await suggestReel(this.ai, input); }
+    catch (e) {
+      this.logger.warn(`Reel suggestion fell back: ${(e as Error).message.slice(0, 160)}`);
+      if (/credit|billing|quota|rate/i.test((e as Error).message)) this.aiPausedUntil = Date.now() + 30 * 60_000;
+      return plainSuggestion(input);
+    }
   }
 
   /** Advice on the owner's own reel, and a caption to start from. */
@@ -400,7 +430,7 @@ export class ReelsService implements OnModuleInit {
       const engage = 0.8 * Math.log1p(r.likeCount * 2 + r.commentCount * 3 + r.viewCount * 0.2);
       const owner = r.agentId ?? r.developerId ?? '';
       const interest = 2.5 * profile.score('n', r.neighborhood) + 1.5 * profile.score('c', r.city)
-        + profile.score('k', r.category) + profile.score('d', r.deal) + 1.5 * profile.score('o', owner);
+        + profile.score('k', r.category) + profile.score('d', r.deal) + 1.5 * profile.score('o', owner) + 1.5 * profile.features(r.tags);
       const context = q.deal && r.deal === q.deal ? 2 : 0;
       // A smart-journey brief: lean towards their best-fit areas and budget.
       const area = (r.property?.neighborhood ?? r.rentListing?.neighborhood ?? r.neighborhood ?? '').toLowerCase();
@@ -497,10 +527,27 @@ export class ReelsService implements OnModuleInit {
       });
       for (const l of likes) { liked.add(l.reelId); feed(l.reel, 3); }
     }
+    // What they asked the advisor about while watching reels: as strong as a like.
+    const asked: Prisma.InterestSignalWhereInput | null = v.userId ? { userId: v.userId } : v.visitorId ? { visitorId: v.visitorId } : null;
+    if (asked) {
+      const signals = await this.prisma.interestSignal.findMany({
+        where: { ...asked, createdAt: { gte: since } }, orderBy: { createdAt: 'desc' }, take: 100,
+        select: { city: true, neighborhood: true, category: true, deal: true, ownerId: true, tags: true },
+      });
+      for (const x of signals) {
+        feed({ city: x.city, neighborhood: x.neighborhood, category: x.category, deal: x.deal, agentId: x.ownerId, developerId: null }, 3);
+        for (const t of x.tags) bump(`t:${t}`, 2);
+      }
+    }
     const max: Record<string, number> = {};
     for (const [k, n] of counts) { const t = k[0]; max[t] = Math.max(max[t] ?? 0, n); }
     return {
       seen, liked,
+      /** How well a reel's features match the ones they asked about, 0–1. */
+      features: (tags: string[]) => {
+        if (!max.t || !tags.length) return 0;
+        return Math.min(1, tags.reduce((a, t) => a + (counts.get(`t:${t}`) ?? 0), 0) / max.t);
+      },
       score: (t: 'n' | 'c' | 'k' | 'd' | 'o', val: string | null | undefined) => {
         if (!val || !max[t]) return 0;
         const k = `${t}:${t === 'n' || t === 'c' ? val.toLowerCase() : val}`;
@@ -523,7 +570,7 @@ export class ReelsService implements OnModuleInit {
           ? { kind: 'LANDLORD' as const, id: r.owner.id, name: `${r.owner.firstName} · Landlord`, imageUrl: r.owner.avatarUrl, href: link?.href ?? '/rent', verified: false }
           : null;
     return {
-      id: r.id, videoUrl: deliveryUrl(r.videoUrl), hlsUrl: hlsUrl(deliveryUrl(r.videoUrl)), thumbnailUrl: r.thumbnailUrl, caption: r.caption, durationSec: r.durationSec,
+      id: r.id, videoUrl: deliveryUrl(r.videoUrl), hlsUrl: hlsUrl(deliveryUrl(r.videoUrl)), thumbnailUrl: r.thumbnailUrl, title: r.title, caption: r.caption, hashtags: r.hashtags, durationSec: r.durationSec,
       trimStartSec: r.videoUrl.includes('res.cloudinary.com') ? null : r.trimStartSec,
       city: r.city, neighborhood: r.neighborhood, status: r.status, removedReason: r.removedReason,
       likeCount: r.likeCount, commentCount: r.commentCount, viewCount: r.viewCount,
@@ -545,10 +592,11 @@ export class ReelsService implements OnModuleInit {
     if (!viewer.userId && !viewer.visitorId) return { ok: true };
     const r = await this.prisma.reel.findUnique({ where: { id }, select: { id: true, status: true } });
     if (!r || r.status !== 'PUBLISHED') return { ok: true };
-    await this.prisma.$transaction([
+    const [, after] = await this.prisma.$transaction([
       this.prisma.reelView.create({ data: { reelId: id, userId: viewer.userId ?? null, visitorId: viewer.visitorId ?? null, watchedMs } }),
-      this.prisma.reel.update({ where: { id }, data: { viewCount: { increment: 1 } } }),
+      this.prisma.reel.update({ where: { id }, data: { viewCount: { increment: 1 } }, select: { viewCount: true, ownerUserId: true, title: true, caption: true } }),
     ]);
+    if (VIEW_MILESTONES.includes(after.viewCount)) void this.tellOwnerOfViews(id, after).catch(() => undefined);
     return { ok: true };
   }
 
@@ -668,6 +716,14 @@ export class ReelsService implements OnModuleInit {
    * how to reach them (once per investor and reel). Anyone else is counted
    * into a single unnamed "liked your reel" notice for that reel.
    */
+  /** "Your reel reached 100 views", once per milestone. */
+  private async tellOwnerOfViews(reelId: string, r: { viewCount: number; ownerUserId: string; title: string | null; caption: string | null }) {
+    const title = `Your reel reached ${r.viewCount.toLocaleString('en-US')} views`;
+    if (await this.prisma.notification.findFirst({ where: { userId: r.ownerUserId, resourceId: reelId, title }, select: { id: true } })) return;
+    const name = r.title ?? (r.caption ? (r.caption.length > 60 ? `${r.caption.slice(0, 60).trim()}…` : r.caption) : 'Your reel');
+    await this.notifications.createNotification(r.ownerUserId, 'GENERAL', title, `${name}. See how it’s doing on your reels page.`, reelId, 'Reel', await this.ownerReelsPage(r.ownerUserId));
+  }
+
   private async tellOwnerOfLike(reelId: string, userId: string) {
     const r = await this.prisma.reel.findUnique({ where: { id: reelId }, select: { ownerUserId: true, caption: true } });
     if (!r || r.ownerUserId === userId) return;

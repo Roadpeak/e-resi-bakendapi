@@ -1,11 +1,12 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { UserRole } from '@prisma/client';
 import { CurrentUser } from '../common/decorators/current-user.decorator.js';
 import { Public } from '../common/decorators/public.decorator.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
 import { OptionalJwtGuard } from '../auth/guards/optional-jwt.guard.js';
-import { CommentDto, CreateReelDto, FeedQueryDto, ReelFiltersQueryDto, UpdateReelDto, ViewReelDto } from './dto/reels.dto.js';
+import { CommentDto, CreateReelDto, FeedQueryDto, ReelFiltersQueryDto, SuggestReelDto, UpdateReelDto, ViewReelDto } from './dto/reels.dto.js';
 import { ReelsService } from './reels.service.js';
 
 type U = { id: string; role: UserRole } | undefined;
@@ -43,6 +44,13 @@ export class ReelsController {
   @Roles(UserRole.AGENT, UserRole.DEVELOPER, UserRole.LANDLORD)
   @ApiBearerAuth()
   coach(@CurrentUser() user: { id: string }, @Param('id') id: string) { return this.reels.coach(user.id, id); }
+
+  @Post('me/suggest')
+  @Roles(UserRole.AGENT, UserRole.DEVELOPER, UserRole.LANDLORD)
+  @Throttle({ default: { limit: 12, ttl: 60_000 } })
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Owner: a title, caption and hashtags for a reel about to be posted, from its listing and stills of the video' })
+  suggest(@CurrentUser() user: { id: string }, @Body() dto: SuggestReelDto) { return this.reels.suggest(user.id, dto); }
 
   @Post()
   @Roles(UserRole.AGENT, UserRole.DEVELOPER, UserRole.LANDLORD)
