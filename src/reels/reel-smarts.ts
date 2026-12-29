@@ -153,7 +153,7 @@ export async function tagWithVision(client: Anthropic | null, videoUrl: string, 
   const vocab = Object.entries(TAGS).map(([k2, v]) => `${k2} (${v})`).join(', ');
   const msg = await client.messages.create({
     model: 'claude-haiku-5-5',
-    max_tokens: 800,
+    max_tokens: 1500,
     messages: [{
       role: 'user',
       content: [
@@ -164,7 +164,8 @@ export async function tagWithVision(client: Anthropic | null, videoUrl: string, 
   });
   const text = msg.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('');
   const json = text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1);
-  const parsed = Vision.safeParse(JSON.parse(json || '{}'));
+  // A malformed or cut-off reply is this reel's problem only: skip it, never pause tagging for everyone.
+  const parsed = Vision.safeParse(readJson(json));
   if (!parsed.success) return null;
   return {
     tags: [...new Set(parsed.data.tags.filter(isTag))],
@@ -249,7 +250,7 @@ Never invent a price, size, amenity or availability that is not in the facts or 
     }],
   });
   const text = msg.content.filter((b): b is Anthropic.TextBlock => b.type === 'text').map((b) => b.text).join('');
-  const parsed = Suggested.safeParse(JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1) || '{}'));
+  const parsed = Suggested.safeParse(readJson(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)));
   if (!parsed.success) return plain;
   const d = parsed.data;
   return {
@@ -258,4 +259,8 @@ Never invent a price, size, amenity or availability that is not in the facts or 
     tags: [...new Set([...(d.tags ?? []).filter(isTag), ...plain.tags])],
     summary: d.summary?.trim() || null, tips: d.tips?.length ? d.tips : plain.tips, ai: true,
   };
+}
+
+function readJson(text: string): unknown {
+  try { return JSON.parse(text || '{}'); } catch { return null; }
 }
